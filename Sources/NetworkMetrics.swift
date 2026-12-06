@@ -763,14 +763,23 @@ func splitNetstatAddr(_ s: String) -> (host: String, port: UInt16) {
     return (String(s[..<dot]), UInt16(port) ?? 0)
 }
 
-/// 列：proto recvq sendq local foreign state rxbytes txbytes rhiwat shiwat pid epid …
+/// pid 列：旧版 netstat 是纯数字；新版（macOS 26 实测）是 “进程名:pid”，进程名里可能带空格（被拆成多个字段），取第一个以 “:数字” 结尾的字段。
+func netstatPid(_ f: [Substring]) -> Int32? {
+    if let p = Int32(f[10]) { return p }
+    for i in 10..<min(f.count, 16) {
+        if let colon = f[i].lastIndex(of: ":"), let p = Int32(f[i][f[i].index(after: colon)...]) { return p }
+    }
+    return nil
+}
+
+/// 列：proto recvq sendq local foreign state rxbytes txbytes rhiwat shiwat pid（新版为 进程名:pid）…
 func parseNetstatAnv(_ text: String) -> [NetConn] {
     var out: [NetConn] = []
     for line in text.split(separator: "\n") {
         let f = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
         guard f.count >= 12, f[0].hasPrefix("tcp"),
               let rq = UInt64(f[1]), let sq = UInt64(f[2]),
-              let rx = UInt64(f[6]), let tx = UInt64(f[7]), let pid = Int32(f[10]) else { continue }
+              let rx = UInt64(f[6]), let tx = UInt64(f[7]), let pid = netstatPid(f) else { continue }
         let l = splitNetstatAddr(String(f[3])), r = splitNetstatAddr(String(f[4]))
         out.append(NetConn(proto: String(f[0]), recvQ: rq, sendQ: sq, localHost: l.host, localPort: l.port,
                            foreignHost: r.host, foreignPort: r.port, state: String(f[5]), rx: rx, tx: tx, pid: pid))
@@ -1413,6 +1422,11 @@ func runNetworkSelfTest() -> Bool {
     check("netstat：解析 10 行，丢弃表头和垃圾行", conns.count == 10)
     check("netstat：地址拆分（IPv4 / IPv6 / 通配符）", splitNetstatAddr("127.0.0.1.8000") == ("127.0.0.1", 8000) && splitNetstatAddr("::1.6379") == ("::1", 6379) && splitNetstatAddr("*.*") == ("*", 0))
     check("netstat：字段对位（rx/tx/pid/队列）", conns[3].rx == 400000 && conns[3].tx == 20000 && conns[3].pid == 900 && conns[3].sendQ == 80)
+    let newFmt = parseNetstatAnv("""
+    tcp4       0      0  127.0.0.1.54528        127.0.0.1.54529        ESTABLISHED       525172            0  702376  146988       python3.13:31866  00002 00000000 00000000002c6b06 00000080 01000800      2      0 000000
+    tcp4       0      0  10.0.0.2.50000         17.1.2.3.443           ESTABLISHED          100           50  131072  131072  Google Chrome H:4242  00102 00000000 00000000002c6b07 00000080 01000800      2      0 000000
+    """)
+    check("netstat：新版 “进程名:pid” 列（名字带空格也行）", newFmt.count == 2 && newFmt[0].pid == 31866 && newFmt[0].rx == 525172 && newFmt[1].pid == 4242)
     let names: (Int32) -> String = { ["700": "uvicorn", "801": "curl", "900": "Google Chrome", "710": "redis"]["\($0)"] ?? "pid \($0)" }
     let first = aggregatePorts(prev: nil, conns: conns, dt: 0, procName: names)
     check("归并：没有基线时速率为 nil", first.rows.allSatisfy { $0.rxRate == nil })

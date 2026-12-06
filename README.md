@@ -77,6 +77,10 @@ RegressBar 只读 `status.json`，任何测试调度器写成下面的结构就�
 - `phys_footprint` 与“谁在跑测试”只能看同一用户的进程。
 - 无外置盘 SMART/温度。
 
+## 更新日志
+
+见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 许可
 
 MIT
