@@ -40,7 +40,8 @@ PLIST
 cp RegressBar.icns "$APP/Contents/Resources/RegressBar.icns"
 
 # ad-hoc 签名（没有 Developer ID，未公证）；首次打开见 README
-codesign --force --sign - "$APP" >/dev/null 2>&1 || echo "警告：ad-hoc 签名失败" >&2
+# 本机自用可设 RB_SIGN_IDENTITY="证书名"，让签名身份跨构建稳定（菜单栏管理器据此认图标）；公开发布保持 ad-hoc
+codesign --force --sign "${RB_SIGN_IDENTITY:--}" "$APP" >/dev/null 2>&1 || echo "警告：ad-hoc 签名失败" >&2
 "$APP/Contents/MacOS/RegressBar" --selftest > /dev/null || { echo "自测失败" >&2; exit 1; }
 echo "built: $(pwd)/$APP"
 

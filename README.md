@@ -37,6 +37,8 @@ bash build.sh        # 本机架构，产物 build/RegressBar.app，并跑内置
 bash build.sh dist   # universal + DMG，产物 dist/RegressBar-<版本>.dmg
 ```
 
+默认 ad-hoc 签名，每次构建的签名都不同，Bartender、Barbee 之类的菜单栏管理器会把重装后的图标当成新图标并藏起来。自用时可建一个自签代码签名证书，构建时指定：`RB_SIGN_IDENTITY="证书名" bash build.sh`，签名身份稳定后图标位置就不会丢。
+
 调试参数：`--dump`（无界面打印一次采样）、`--snapshot <目录>`（渲染面板为 PNG）、`--selftest`（确定性自测）、`--open`（启动即展开面板）。
 
 ## 配置（可选）
