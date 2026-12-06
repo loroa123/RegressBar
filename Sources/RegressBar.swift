@@ -277,6 +277,7 @@ final class Model: ObservableObject {
     @Published var memFree: Int = -1
     @Published var mem = MemoryStatus()
     @Published var sensors = SensorStatus()
+    @Published var cpuTemp: [TempSample] = []      // CPU 温度趋势（约 3s 一个样本，保留约 20 分钟）
     @Published var drive = ExternalDrive()
     @Published var net = NetworkStatus()
     @Published var netRateHistory: [Double] = []     // 物理网卡总速率 B/s，供菜单栏“速率”模式画走势
@@ -427,7 +428,14 @@ struct PopoverView: View {
                 Spacer()
             }
             if let cmax = sn.cpuMax {
-                meter("CPU", value: cmax / 110, text: "最高 \(deg(cmax)) · 平均 \(deg(sn.cpuAvg))", color: tColor)
+                HStack(alignment: .firstTextBaseline) {
+                    Text("CPU 温度").font(.system(size: 12, weight: .medium))
+                    Text(deg(cmax)).font(.system(size: 22, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(tColor)
+                    Spacer()
+                    Text("平均 \(deg(sn.cpuAvg)) · 近 \(max(1, tempSpanMinutes(m.cpuTemp))) 分钟")
+                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+                cpuTempChart(color: tColor)
             } else {
                 Text("温度传感器不可用").font(.caption).foregroundStyle(.secondary)
             }
@@ -446,6 +454,29 @@ struct PopoverView: View {
                 }.font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
         }
+    }
+
+    /// CPU 温度趋势：面积 = 各传感器最高值，虚线 = 平均值；纵轴贴合数据，小幅变化也看得见；85°C 告警线进入范围时画出。
+    func cpuTempChart(color: Color) -> some View {
+        let dom = tempChartDomain(m.cpuTemp)
+        let ticks = Array(stride(from: dom.lowerBound, through: dom.upperBound, by: 10))
+        return Chart {
+            ForEach(m.cpuTemp) { s in
+                AreaMark(x: .value("t", s.t), yStart: .value("base", dom.lowerBound), yEnd: .value("最高", s.max))
+                    .foregroundStyle(color.opacity(0.2))
+                LineMark(x: .value("t", s.t), y: .value("最高", s.max), series: .value("s", "max"))
+                    .foregroundStyle(color)
+                LineMark(x: .value("t", s.t), y: .value("平均", s.avg), series: .value("s", "avg"))
+                    .foregroundStyle(Color.secondary.opacity(0.7)).lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 2]))
+            }
+            if dom.contains(85) {
+                RuleMark(y: .value("偏高", 85)).foregroundStyle(Color.orange.opacity(0.6)).lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            }
+        }
+        .chartYScale(domain: dom)
+        .chartYAxis { AxisMarks(values: ticks) { v in AxisGridLine(); AxisValueLabel { if let d = v.as(Double.self) { Text("\(Int(d))°") } } } }
+        .chartXAxis(.hidden)
+        .frame(height: 64)
     }
 
     // ---- 内存大户（按应用聚合的真实占用）----
@@ -845,6 +876,11 @@ func hoverStep(_ s: inout HoverState, now: Date, inButton: Bool, inRegion: Bool,
 /// 悬停区域 = 图标 ∪ 面板可见内容区 ∪ 图标正下方到面板顶边的“连接带”（比图标宽一圈，容许斜着往下移）。
 /// 坐标是屏幕坐标（原点在左下，y 向上），所以面板在图标“下方”意味着 panel.maxY ≤ button.minY。
 /// 注意：不能用“图标与面板的外接矩形”，那会把菜单栏上图标左边的一大片也算成区域内。
+/// 矩形是否有一部分落在任一屏幕内（屏幕坐标，多屏时副屏可以有负坐标）。
+func rectOnAnyScreen(_ r: NSRect, screens: [NSRect]) -> Bool {
+    screens.contains { $0.intersects(r) }
+}
+
 func hoverRegionContains(_ p: NSPoint, button: NSRect, panel: NSRect?) -> Bool {
     if button.insetBy(dx: -2, dy: -2).contains(p) { return true }
     guard let panel else { return false }
@@ -860,6 +896,12 @@ func runHoverSelfTest() -> Bool {
     func check(_ name: String, _ cond: Bool) { if !cond { print("FAIL  \(name)"); ok = false } else { print("ok    \(name)") } }
     let t0 = Date(timeIntervalSince1970: 1000)
     func at(_ dt: Double) -> Date { t0.addingTimeInterval(dt) }
+
+    // —— 多屏 ——
+    let main = NSRect(x: 0, y: 0, width: 1470, height: 956), left = NSRect(x: -1920, y: 0, width: 1920, height: 1080)
+    check("多屏：图标在主屏左边的副屏上（x<0）仍可见", rectOnAnyScreen(NSRect(x: -300, y: 1060, width: 80, height: 22), screens: [main, left]))
+    check("多屏：图标被挤到所有屏幕之外 → 不可见", !rectOnAnyScreen(NSRect(x: -5000, y: 930, width: 80, height: 22), screens: [main, left]))
+    check("多屏：单屏正常位置可见", rectOnAnyScreen(NSRect(x: 1200, y: 934, width: 80, height: 22), screens: [main]))
 
     // —— 弹出 ——
     var s = HoverState()
@@ -969,7 +1011,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         model.mem = readMemoryStatus()            // sysctl/statfs 几次系统调用，每秒一次足够便宜
         model.memFree = model.mem.freePercent
         model.drive = readExternalDrive(name: appConfig.externalDriveName ?? "")         // 一次 fileExists + statfs，足够便宜
-        if Date().timeIntervalSince(lastSensors) >= 3 { model.sensors = readSensors(); lastSensors = Date() }   // 约 50 个 HID 传感器，3s 一次足够
+        if Date().timeIntervalSince(lastSensors) >= 3 {   // 约 50 个 HID 传感器，3s 一次足够
+            model.sensors = readSensors(); lastSensors = Date()
+            model.cpuTemp = appendTempSample(model.cpuTemp, max: model.sensors.cpuMax, avg: model.sensors.cpuAvg)
+        }
         let (live, health) = readLive(path: statusPath)
         model.live = live; model.health = health
         // 重采样（ps / libproc / lsof，约 0.1–0.2s）：面板打开时每 3s 一次；关闭时只每 15s 轻量采一次内存与 I/O，保持速率基线
@@ -1063,7 +1108,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func buttonScreenRect() -> NSRect? {
         guard let b = item?.button, let bw = b.window else { return nil }
         let r = bw.convertToScreen(b.convert(b.bounds, to: nil))
-        return r.minX >= 0 ? r : nil    // 被菜单栏管理器挤到屏幕外（x<0）时视为不可见，不参与判断
+        // 被菜单栏管理器挤出屏幕时视为不可见，不参与判断。不能用 x>=0 判断：摆在主屏左边的副屏，全局坐标 x 本来就是负数。
+        return rectOnAnyScreen(r, screens: NSScreen.screens.map { $0.frame }) ? r : nil
     }
 
     func showPopover() {
@@ -1135,11 +1181,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         for _ in 0..<4 {
             let (t, u, s, p) = sampler.sample()
             model.push(Sample(t: Date(), total: t, user: u, sys: s), perCore: p)
+            let sn = readSensors()      // 无界面模式也多取几个温度点，趋势图才画得出来
+            model.cpuTemp = appendTempSample(model.cpuTemp, max: sn.cpuMax, avg: sn.cpuAvg)
             Thread.sleep(forTimeInterval: 0.4)
         }
         model.mem = readMemoryStatus()
         model.memFree = model.mem.freePercent
         model.sensors = readSensors()
+        model.cpuTemp = appendTempSample(model.cpuTemp, max: model.sensors.cpuMax, avg: model.sensors.cpuAvg)
         model.drive = readExternalDrive(name: appConfig.externalDriveName ?? "")         // 与 tick() 保持一致；漏掉它会让 --dump/--snapshot 误报“未连接”
         model.snap = procSampler.sample()         // 距第一次约 1.6s，I/O 速率有了
         model.procs = topProcesses()
