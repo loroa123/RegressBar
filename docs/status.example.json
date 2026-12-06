@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "pid": 12345,
+  "run_id": "20260101-120000-quick",
+  "run_dir": "/tmp/runs/20260101-120000-quick",
+  "tier": "quick",
+  "mode": "parallel",
+  "started": 1767268800.0,
+  "state": "running",
+  "updated": 1767268830.0,
+  "cpu": {"ncpu": 10, "idle_pct": 60.0, "busy_cores": 4.0, "mem_free_pct": 40.0, "allowance": 2.0, "running_weight": 1.0},
+  "exit_code": null,
+  "suites": [
+    {"name": "core-unit", "module": "core/unit", "features": ["core"], "tier": "quick", "weight": 1.0,
+     "status": "running", "reason": null, "workers": 1, "started": 1767268805.0, "seconds": 25.0,
+     "tests": 1200, "failures": 0, "progress": 40}
+  ]
+}
