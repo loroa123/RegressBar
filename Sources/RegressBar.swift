@@ -842,6 +842,13 @@ func hoverStep(_ s: inout HoverState, now: Date, inButton: Bool, inRegion: Bool,
     return .none
 }
 
+/// 图标是否真的显示在某块屏幕的菜单栏里。不能用 “x ≥ 0” 判断：副屏摆在主屏左边（或下边）时全局坐标本来就是负的。
+/// 被菜单栏管理器挤出去的图标不在任何一块屏幕的顶部菜单栏带里（中心点不在屏幕内，或不贴着该屏顶边）。
+func statusButtonVisible(_ r: NSRect, screens: [NSRect]) -> Bool {
+    let c = NSPoint(x: r.midX, y: r.midY)
+    return screens.contains { s in s.contains(c) && r.maxY >= s.maxY - 60 }
+}
+
 /// 悬停区域 = 图标 ∪ 面板可见内容区 ∪ 图标正下方到面板顶边的“连接带”（比图标宽一圈，容许斜着往下移）。
 /// 坐标是屏幕坐标（原点在左下，y 向上），所以面板在图标“下方”意味着 panel.maxY ≤ button.minY。
 /// 注意：不能用“图标与面板的外接矩形”，那会把菜单栏上图标左边的一大片也算成区域内。
@@ -901,6 +908,11 @@ func runHoverSelfTest() -> Bool {
     check("区域：面板下方之外不在区域内", !hoverRegionContains(NSPoint(x: 900, y: 200), button: btn, panel: pan))
     check("区域：面板上方、图标左侧的缝隙之外不在区域内", !hoverRegionContains(NSPoint(x: 800, y: 914), button: btn, panel: pan))
     check("区域：没有面板时只有图标算区域", hoverRegionContains(NSPoint(x: 980, y: 937), button: btn, panel: nil) && !hoverRegionContains(NSPoint(x: 980, y: 900), button: btn, panel: nil))
+    let scr = [NSRect(x: 0, y: 0, width: 1512, height: 982), NSRect(x: -2560, y: -116, width: 2560, height: 1440)]   // 内建屏 + 左侧副屏
+    check("可见：主屏菜单栏上的图标", statusButtonVisible(NSRect(x: 1200, y: 945, width: 60, height: 37), screens: scr))
+    check("可见：左侧副屏（x 为负）菜单栏上的图标", statusButtonVisible(NSRect(x: -400, y: 1300, width: 60, height: 24), screens: scr))
+    check("可见：被挤出屏幕外的图标不算", !statusButtonVisible(NSRect(x: -5000, y: 945, width: 60, height: 37), screens: scr)
+          && !statusButtonVisible(NSRect(x: -400, y: 945, width: 60, height: 37), screens: scr))   // 后者落在副屏中间，不贴副屏顶边
     return ok
 }
 
@@ -1063,7 +1075,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func buttonScreenRect() -> NSRect? {
         guard let b = item?.button, let bw = b.window else { return nil }
         let r = bw.convertToScreen(b.convert(b.bounds, to: nil))
-        return r.minX >= 0 ? r : nil    // 被菜单栏管理器挤到屏幕外（x<0）时视为不可见，不参与判断
+        return statusButtonVisible(r, screens: NSScreen.screens.map { $0.frame }) ? r : nil    // 被菜单栏管理器挤到屏幕外时视为不可见，不参与判断
     }
 
     func showPopover() {
