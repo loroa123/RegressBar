@@ -64,28 +64,28 @@ func ancestors(_ t: [Int32: PsRow], of pid: Int32, limit: Int = 12) -> [PsRow] {
 /// mine：本进程自己的祖先 pid 集合（RegressBar 由 launchd 启动，通常为空，所以所有 Claude 会话都显示为“Claude Code 会话 <id>”）
 func launcherOf(_ t: [Int32: PsRow], pid: Int32, mine: Set<Int32> = []) -> String {
     let chain = ancestors(t, of: pid).filter { $0.pid != 1 }      // launchd 只用来判断“孤儿”
-    for c in chain where c.cmd.contains("regress.py") { return "回归调度器 regress.py" }
+    for c in chain where c.cmd.contains("regress.py") { return tr("回归调度器 regress.py", "Regression scheduler regress.py") }
     for c in chain {
         if matches(#"(^|/)claude( |$)|/claude/versions/"#, c.cmd) || c.cmd.contains("ClaudeCode.app") {
-            if mine.contains(c.pid) { return "当前 Claude Code 会话" }
+            if mine.contains(c.pid) { return tr("当前 Claude Code 会话", "This Claude Code session") }
             let sid = capture(#"--session-id\s+([0-9a-f]{8})"#, c.cmd)
-            return "Claude Code 会话" + (sid.map { " " + $0 } ?? "")
+            return tr("Claude Code 会话", "Claude Code session") + (sid.map { " " + $0 } ?? "")
         }
     }
     for c in chain {                                              // 后台脚本已脱离终端，但脚本路径里带会话 id
-        if let job = capture(#"\.claude/jobs/([0-9a-f]{8})"#, c.cmd) { return "Claude Code 会话 \(job) 的后台脚本" }
+        if let job = capture(#"\.claude/jobs/([0-9a-f]{8})"#, c.cmd) { return tr("Claude Code 会话 \(job) 的后台脚本", "Background script of Claude Code session \(job)") }
     }
     for c in chain where matches(#"(^|/)codex( |$)|/bin/codex"#, c.cmd) {
         let model = capture(#"model=([\w.\-]+)"#, c.cmd) ?? "?"
         let ses = capture(#"resume\s+([0-9a-f]{8})"#, c.cmd)
-        return "Codex 会话 model=\(model)" + (ses.map { " session=" + $0 } ?? "")
+        return tr("Codex 会话 model=\(model)", "Codex session model=\(model)") + (ses.map { " session=" + $0 } ?? "")
     }
     for c in chain {
-        if c.cmd.contains("iTerm") || c.cmd.contains("Terminal.app") { return "终端里手动启动" }
-        if c.cmd.contains("Code Helper") || c.cmd.contains("Cursor") { return "IDE 内置终端" }
+        if c.cmd.contains("iTerm") || c.cmd.contains("Terminal.app") { return tr("终端里手动启动", "Started manually in a terminal") }
+        if c.cmd.contains("Code Helper") || c.cmd.contains("Cursor") { return tr("IDE 内置终端", "IDE built-in terminal") }
     }
     let orphan = chain.last.map { $0.ppid == 1 } ?? false
-    return "未识别" + (orphan ? "（孤儿进程：启动它的 shell 已退出）" : "")
+    return tr("未识别", "Unknown") + (orphan ? tr("（孤儿进程：启动它的 shell 已退出）", " (orphan: the shell that started it has exited)") : "")
 }
 
 // MARK: - 采集

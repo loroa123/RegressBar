@@ -173,6 +173,17 @@ func memoryFreePercent() -> Int {
 
 enum Category: String {
     case test = "测试", web = "前端", python = "Python", ide = "IDE/AI", browser = "浏览器", system = "系统", other = "其它"
+    var label: String {
+        switch self {
+        case .test: return tr("测试", "Test")
+        case .web: return tr("前端", "Frontend")
+        case .python: return "Python"
+        case .ide: return "IDE/AI"
+        case .browser: return tr("浏览器", "Browser")
+        case .system: return tr("系统", "System")
+        case .other: return tr("其它", "Other")
+        }
+    }
     var symbol: String {
         switch self {
         case .test: return "checkmark.seal.fill"
@@ -225,8 +236,8 @@ func classify(_ cmd: String) -> (String, Category) {
         return ("pytest " + (target.map(String.init) ?? ""), .test)
     }
     if lower.contains("vitest") { return ("vitest", .test) }
-    if lower.range(of: #"(^|[ /])tsc( |$)"#, options: .regularExpression) != nil { return ("tsc 类型检查", .test) }
-    if lower.contains("regress.py") || lower.contains("verify-all.sh") { return ("regress 调度器", .test) }
+    if lower.range(of: #"(^|[ /])tsc( |$)"#, options: .regularExpression) != nil { return (tr("tsc 类型检查", "tsc type check"), .test) }
+    if lower.contains("regress.py") || lower.contains("verify-all.sh") { return (tr("regress 调度器", "regress scheduler"), .test) }
     if exe.lowercased().hasPrefix("python") {
         if let m = firstArg(after: "-m") { return ("python -m " + m, .python) }
         if let s = cmd.split(separator: " ").first(where: { $0.hasSuffix(".py") }) {
@@ -277,6 +288,9 @@ final class Model: ObservableObject {
     @Published var memFree: Int = -1
     @Published var mem = MemoryStatus()
     @Published var sensors = SensorStatus()
+    @Published var vitals = VitalsStatus()
+    @Published var layout = loadPanelLayout()
+    @Published var editingLayout = false
     @Published var cpuTemp: [TempSample] = []      // CPU 温度趋势（约 3s 一个样本，保留约 20 分钟）
     @Published var drive = ExternalDrive()
     @Published var net = NetworkStatus()
@@ -306,47 +320,164 @@ func fmtDuration(_ s: Double) -> String {
          : t >= 60 ? String(format: "%dm%02ds", t / 60, t % 60) : "\(t)s"
 }
 
+/// 截图渲染时为 true：ImageRenderer 画不了按钮，截图里把它们藏起来
+var snapshotRendering = false
+
 struct PopoverView: View {
     @ObservedObject var m: Model
     var now: Date = Date()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 14) {
-                VStack(alignment: .leading, spacing: 12) {
-                    cpuSection
-                    Divider()
-                    memSection
-                    Divider()
-                    sensorSection
-                    Divider()
-                    hogSection
-                }.frame(width: Self.colWidth, alignment: .topLeading)
-                Divider()
-                VStack(alignment: .leading, spacing: 12) {
-                    testSection
-                    Divider()
-                    whoSection
-                    Divider()
-                    procSection
-                    Divider()
-                    ioSection
-                }.frame(width: Self.colWidth, alignment: .topLeading)
-                Divider()
-                NetworkSidebar(m: m)                       // 第三栏（侧栏）：网络，见 NetworkView.swift
-                    .frame(width: Self.colWidth, alignment: .topLeading)
+        let cols = m.editingLayout ? [0, 1, 2] : (m.layout.visibleColumns.isEmpty ? [0] : m.layout.visibleColumns)
+        return VStack(alignment: .leading, spacing: 10) {
+            if m.editingLayout {
+                layoutEditor
+            } else {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(Array(cols.enumerated()), id: \.element) { i, c in
+                        if i > 0 { Divider() }
+                        VStack(alignment: .leading, spacing: 12) {
+                            let items = m.layout.visible(column: c)
+                            ForEach(Array(items.enumerated()), id: \.element.rawValue) { j, sec in
+                                if j > 0 { Divider() }
+                                sectionView(sec)
+                            }
+                            if items.isEmpty { Text(tr("这一栏没有内容", "Nothing in this column")).font(.caption).foregroundStyle(.secondary) }
+                        }.frame(width: Self.colWidth, alignment: .topLeading)
+                    }
+                }
             }
-            Text("悬停或点击打开 · 鼠标移开自动收起 · 右键菜单")
-                .font(.caption2).foregroundStyle(.tertiary)
+            HStack {
+                Text(m.editingLayout ? tr("拖动调整位置（可拖到别的栏）· 点眼睛显示/隐藏", "Drag to reorder (across columns) · click the eye to show/hide") : tr("悬停或点击打开 · 鼠标移开自动收起 · 右键菜单", "Hover or click to open · closes when the mouse leaves · right-click for menu"))
+                    .font(.caption2).foregroundStyle(.tertiary)
+                Spacer()
+                if m.editingLayout {
+                    Button(tr("恢复默认", "Reset to default")) { m.layout = .factory; savePanelLayout(m.layout) }.buttonStyle(.link).font(.caption)
+                }
+                if !snapshotRendering { Button(m.editingLayout ? tr("完成", "Done") : tr("自定义布局", "Customize layout")) { m.editingLayout.toggle() }.buttonStyle(.link).font(.caption) }
+            }
         }
         .padding(14)
-        .frame(width: Self.panelWidth)
+        .frame(width: Self.width(columns: cols.count))
     }
 
-    /// 三栏、每栏 370pt：3×370 + 2 条分隔线 + 4×14 间距 + 2×14 内边距 = 1196pt。
-    /// 本机屏幕 1470×956pt，窗口含外框约 1222×700，放得下（右缘贴着屏幕边）；换更小的屏幕要先缩栏宽。
+    @ViewBuilder func sectionView(_ s: PanelSection) -> some View {
+        switch s {
+        case .cpu: cpuSection
+        case .mem: memSection
+        case .vitals: vitalsSection
+        case .sensor: sensorSection
+        case .hog: hogSection
+        case .test: testSection
+        case .who: whoSection
+        case .proc: procSection
+        case .io: ioSection
+        case .net: NetworkSidebar(m: m)                 // 网络：见 NetworkView.swift
+        }
+    }
+
+    /// n 栏、每栏 370pt：n×370 + (n-1) 条分隔线与两侧 14pt 间距 + 2×14 内边距；三栏 = 1196pt。
+    /// 本机屏幕 1470×956pt，窗口含外框约 1222×700，放得下（右缘贴着屏幕边）；换更小的屏幕要先缩栏宽，或在“自定义布局”里隐藏几块。
     static let colWidth: CGFloat = 370
-    static let panelWidth: CGFloat = colWidth * 3 + 2 + 4 * 14 + 2 * 14
+    static func width(columns n: Int) -> CGFloat { colWidth * CGFloat(n) + CGFloat(max(0, n - 1)) * 29 + 28 }
+    static let panelWidth: CGFloat = width(columns: 3)
+
+    // ---- 自定义布局：三栏，拖动板块换位置/换栏，眼睛控制显示 ----
+    var layoutEditor: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 18) {                                                        // 界面语言 / 外观
+                HStack(spacing: 6) {
+                    Text(tr("语言", "Language")).font(.caption)
+                    Picker("", selection: Binding(get: { uiLanguage }, set: { uiLanguage = $0; m.objectWillChange.send() })) {
+                        ForEach(AppLanguage.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 230)
+                }
+                HStack(spacing: 6) {
+                    Text(tr("外观", "Appearance")).font(.caption)
+                    Picker("", selection: Binding(get: { uiAppearance }, set: { uiAppearance = $0; m.objectWillChange.send() })) {
+                        ForEach(AppAppearance.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 230)
+                }
+                Spacer()
+            }
+            layoutColumns
+        }
+    }
+
+    var layoutColumns: some View {
+        HStack(alignment: .top, spacing: 14) {
+            ForEach(0..<3, id: \.self) { c in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(tr("第 \(c + 1) 栏", "Column \(c + 1)")).font(.caption).foregroundStyle(.secondary)
+                    ForEach(m.layout.columns[c], id: \.self) { id in
+                        if let sec = PanelSection(rawValue: id) { layoutRow(sec, column: c) }
+                    }
+                    Color.clear.frame(maxWidth: .infinity, minHeight: 40)          // 栏尾落点
+                        .contentShape(Rectangle())
+                        .dropDestination(for: String.self) { ids, _ in
+                            guard let id = ids.first else { return false }
+                            m.layout = m.layout.moving(id, toColumn: c, before: nil); savePanelLayout(m.layout); return true
+                        }
+                }
+                .frame(width: Self.colWidth, alignment: .topLeading)
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
+            }
+        }
+    }
+
+    func layoutRow(_ sec: PanelSection, column c: Int) -> some View {
+        let hidden = m.layout.hidden.contains(sec.rawValue)
+        return HStack(spacing: 8) {
+            Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
+            Text(sec.title).font(.system(size: 13)).lineLimit(1).opacity(hidden ? 0.4 : 1)
+            Spacer()
+            Button { m.layout = m.layout.toggled(sec.rawValue); savePanelLayout(m.layout) } label: {
+                Image(systemName: hidden ? "eye.slash" : "eye")
+            }.buttonStyle(.plain).foregroundStyle(hidden ? Color.secondary : Color.accentColor)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .controlBackgroundColor)))
+        .draggable(sec.rawValue)
+        .dropDestination(for: String.self) { ids, _ in                              // 拖到某一项上 = 插到它前面
+            guard let id = ids.first else { return false }
+            m.layout = m.layout.moving(id, toColumn: c, before: sec.rawValue); savePanelLayout(m.layout); return true
+        }
+    }
+
+    // ---- 系统吞吐 ----
+    var vitalsSection: some View {
+        let v = m.vitals
+        func rate(_ x: Double?) -> String { x.map { fmtRate($0) } ?? "--" }
+        func pages(_ x: Double?) -> String { x.map { String(format: tr("%.0f 页/s", "%.0f pg/s"), $0) } ?? "--" }
+        let pColor: Color = v.paging == .thrashing ? .red : v.paging == .busy ? .orange : .secondary
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(tr("系统吞吐", "System throughput")).font(.headline)
+                switch v.paging {
+                case .thrashing: chip(tr("换页抖动", "Thrashing"), .red)
+                case .busy: chip(tr("换页较多", "Heavy paging"), .orange)
+                case .calm: EmptyView()
+                }
+                Spacer()
+            }
+            HStack {
+                Text(tr("磁盘读 \(rate(v.diskRead))", "Disk read \(rate(v.diskRead))"))
+                Spacer()
+                Text(tr("写 \(rate(v.diskWrite))", "write \(rate(v.diskWrite))"))
+            }.font(.caption).monospacedDigit()
+            HStack {
+                Text(tr("换入 \(pages(v.pageIn))", "Page-in \(pages(v.pageIn))"))
+                Spacer()
+                Text(tr("换出 \(pages(v.pageOut))", "Page-out \(pages(v.pageOut))"))
+            }.font(.caption).monospacedDigit().foregroundStyle(pColor)
+            if let g = v.gpuPct {
+                meter("GPU", value: Double(g) / 100, text: "\(g)%", color: g >= 90 ? .orange : .green)
+            }
+            Text(tr("整机口径（含所有进程与系统）；换页持续偏高才是真卡，占用高但不换页通常没事。", "Whole-machine figures (all processes and system). Sustained high paging means real slowness; high usage without paging is usually fine."))
+                .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
 
     // ---- 内存与磁盘 ----
     func meter(_ label: String, value: Double, text: String, color: Color) -> some View {
@@ -364,11 +495,11 @@ struct PopoverView: View {
 
     func advice(_ mm: MemoryStatus) -> String {
         var why: [String] = []
-        if mm.swapPct >= 70 { why.append("swap 已用 \(Int(mm.swapPct))%") }
-        if mm.diskTotal > 0 && mm.diskFreeGB < 10 { why.append(String(format: "磁盘仅剩 %.1f GB", mm.diskFreeGB)) }
-        if mm.pressure >= 4 { why.append("内存压力严重") }
-        let act = mm.health == .critical ? "回归测试已自动限流为串行；先关掉下方内存大户或清理磁盘" : "回归测试并发已封顶 2 核"
-        return "⚠ " + why.joined(separator: "、") + "：" + act
+        if mm.swapPct >= 70 { why.append(tr("swap 已用 \(Int(mm.swapPct))%", "swap \(Int(mm.swapPct))% used")) }
+        if mm.diskTotal > 0 && mm.diskFreeGB < 10 { why.append(String(format: tr("磁盘仅剩 %.1f GB", "only %.1f GB disk left"), mm.diskFreeGB)) }
+        if mm.pressure >= 4 { why.append(tr("内存压力严重", "severe memory pressure")) }
+        let act = mm.health == .critical ? tr("回归测试已自动限流为串行；先关掉下方内存大户或清理磁盘", "regression tests throttled to serial; close the top memory users below or free up disk") : tr("回归测试并发已封顶 2 核", "regression test concurrency capped at 2 cores")
+        return "⚠ " + why.joined(separator: tr("、", ", ")) + tr("：", ": ") + act
     }
 
     var memSection: some View {
@@ -377,25 +508,25 @@ struct PopoverView: View {
         let diskColor: Color = mm.diskFreeGB < 2 ? .red : mm.diskFreeGB < 10 ? .orange : .green
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("内存与磁盘").font(.headline)
+                Text(tr("内存与磁盘", "Memory & Disk")).font(.headline)
                 switch mm.health {
-                case .critical: chip("严重", .red)
-                case .strained: chip("吃紧", .orange)
-                case .ok: chip("正常", .green)
+                case .critical: chip(tr("严重", "Critical"), .red)
+                case .strained: chip(tr("吃紧", "Strained"), .orange)
+                case .ok: chip(tr("正常", "OK"), .green)
                 }
                 Spacer()
-                Text("热状态 \(mm.thermalLabel)").font(.caption)
+                Text(tr("热状态 \(mm.thermalLabel)", "Thermal state \(mm.thermalLabel)")).font(.caption)
                     .foregroundStyle(mm.thermal >= 2 ? Color.red : mm.thermal == 1 ? .orange : .secondary)
             }
             meter("Swap", value: mm.swapPct / 100,
                   text: "\(fmtBytes(mm.swapUsed)) / \(fmtBytes(mm.swapTotal)) · \(Int(mm.swapPct))%", color: swapColor)
-            meter("磁盘", value: mm.diskUsedFraction, text: "剩余 \(fmtBytes(mm.diskFree))", color: diskColor)
+            meter(tr("磁盘", "Disk"), value: mm.diskUsedFraction, text: tr("剩余 \(fmtBytes(mm.diskFree))", "\(fmtBytes(mm.diskFree)) free"), color: diskColor)
             HStack {
-                Text("压力 \(mm.pressureLabel)")
+                Text(tr("压力 \(mm.pressureLabel)", "Pressure \(mm.pressureLabel)"))
                     .foregroundStyle(mm.pressure >= 4 ? Color.red : mm.pressure >= 2 ? .orange : .secondary)
-                Text("压缩 \(fmtBytes(mm.compressed))")
+                Text(tr("压缩 \(fmtBytes(mm.compressed))", "Compressed \(fmtBytes(mm.compressed))"))
                 Spacer()
-                Text(mm.freePercent >= 0 ? "空闲 \(mm.freePercent)%" : "")
+                Text(mm.freePercent >= 0 ? tr("空闲 \(mm.freePercent)%", "Free \(mm.freePercent)%") : "")
             }.font(.caption).foregroundStyle(.secondary).monospacedDigit()
             if !m.drive.name.isEmpty { HStack(spacing: 6) {                       // 外置盘：没连上时点名哪些东西暂时不可用
                 Image(systemName: m.drive.mounted ? "externaldrive.fill" : "externaldrive.badge.xmark")
@@ -419,37 +550,37 @@ struct PopoverView: View {
         let batColor: Color = (sn.batteryPct ?? 100) <= 10 && !sn.onAC ? .red : (sn.batteryPct ?? 100) <= 20 && !sn.onAC ? .orange : .green
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("温度与电池").font(.headline)
+                Text(tr("温度与电池", "Temperature & Battery")).font(.headline)
                 switch lvl {
-                case .hot: chip("过热", .red)
-                case .warm: chip("偏高", .orange)
-                case .ok: if sn.cpuMax != nil { chip("正常", .green) }
+                case .hot: chip(tr("过热", "Hot"), .red)
+                case .warm: chip(tr("偏高", "Warm"), .orange)
+                case .ok: if sn.cpuMax != nil { chip(tr("正常", "OK"), .green) }
                 }
                 Spacer()
             }
             if let cmax = sn.cpuMax {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("CPU 温度").font(.system(size: 12, weight: .medium))
+                    Text(tr("CPU 温度", "CPU temp")).font(.system(size: 12, weight: .medium))
                     Text(deg(cmax)).font(.system(size: 22, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(tColor)
                     Spacer()
-                    Text("平均 \(deg(sn.cpuAvg)) · 近 \(max(1, tempSpanMinutes(m.cpuTemp))) 分钟")
+                    Text(tr("平均 \(deg(sn.cpuAvg)) · 近 \(max(1, tempSpanMinutes(m.cpuTemp))) 分钟", "Avg \(deg(sn.cpuAvg)) · last \(max(1, tempSpanMinutes(m.cpuTemp))) min"))
                         .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 }
                 cpuTempChart(color: tColor)
             } else {
-                Text("温度传感器不可用").font(.caption).foregroundStyle(.secondary)
+                Text(tr("温度传感器不可用", "Temperature sensors unavailable")).font(.caption).foregroundStyle(.secondary)
             }
             HStack {
                 Text("SSD \(deg(sn.ssd))")
-                Text("电池 \(deg(sn.batteryTemp))")
+                Text(tr("电池 \(deg(sn.batteryTemp))", "Battery \(deg(sn.batteryTemp))"))
                 Spacer()
             }.font(.caption).foregroundStyle(.secondary).monospacedDigit()
             if let pct = sn.batteryPct {
-                meter("电量", value: Double(pct) / 100,
-                      text: "\(pct)% · \(sn.charging ? "充电中" : sn.onAC ? "已接电源" : "电池供电")", color: batColor)
+                meter(tr("电量", "Charge"), value: Double(pct) / 100,
+                      text: "\(pct)% · \(sn.charging ? tr("充电中", "Charging") : sn.onAC ? tr("已接电源", "On AC") : tr("电池供电", "On battery"))", color: batColor)
                 HStack {
-                    Text("循环 \(sn.cycles.map(String.init) ?? "--") 次")
-                    Text("健康度 \(sn.healthPct.map { "\($0)%" } ?? "--")" + (sn.rawHealthPct.map { " · 实测满充 \($0)%" } ?? ""))
+                    Text(tr("循环 \(sn.cycles.map(String.init) ?? "--") 次", "Cycles \(sn.cycles.map(String.init) ?? "--")"))
+                    Text(tr("健康度", "Health") + " \(sn.healthPct.map { "\($0)%" } ?? "--")" + (sn.rawHealthPct.map { tr(" · 实测满充 \($0)%", " · measured full charge \($0)%") } ?? ""))
                     Spacer()
                 }.font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
@@ -485,19 +616,19 @@ struct PopoverView: View {
         let maxFP = Double(max(top.first?.footprint ?? 1, 1))
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("内存大户").font(.headline)
-                Text("真实占用，含压缩/换出").font(.caption2).foregroundStyle(.tertiary)
+                Text(tr("内存大户", "Top memory users")).font(.headline)
+                Text(tr("真实占用，含压缩/换出", "Actual usage incl. compressed/swapped")).font(.caption2).foregroundStyle(.tertiary)
                 Spacer()
-                Text("合计 \(fmtBytes(m.snap.totalFootprint)) / 物理 \(fmtBytes(m.physicalMemory))")
+                Text(tr("合计 \(fmtBytes(m.snap.totalFootprint)) / 物理 \(fmtBytes(m.physicalMemory))", "Total \(fmtBytes(m.snap.totalFootprint)) / physical \(fmtBytes(m.physicalMemory))"))
                     .font(.caption).monospacedDigit()
                     .foregroundStyle(m.snap.totalFootprint > m.physicalMemory ? Color.orange : .secondary)
             }
-            if top.isEmpty { Text("采样中…").font(.caption).foregroundStyle(.secondary) }
+            if top.isEmpty { Text(tr("采样中…", "Sampling…")).font(.caption).foregroundStyle(.secondary) }
             ForEach(top) { a in
                 VStack(alignment: .leading, spacing: 1) {
                     HStack {
                         Text(a.name).font(.system(size: 12)).lineLimit(1)
-                        if a.count > 1 { Text("\(a.count) 个进程").font(.caption2).foregroundStyle(.secondary) }   // 是 OS 进程数，不是标签页数
+                        if a.count > 1 { Text(tr("\(a.count) 个进程", "\(a.count) processes")).font(.caption2).foregroundStyle(.secondary) }   // 是 OS 进程数，不是标签页数
                         Spacer()
                         Text(fmtBytes(a.footprint)).font(.caption).monospacedDigit()
                     }
@@ -507,7 +638,7 @@ struct PopoverView: View {
                 }
             }
             if m.snap.readable > 0 {
-                Text("可读 \(m.snap.readable) 个进程，另有 \(m.snap.denied) 个系统进程无权限读取")
+                Text(tr("可读 \(m.snap.readable) 个进程，另有 \(m.snap.denied) 个系统进程无权限读取", "\(m.snap.readable) processes readable; \(m.snap.denied) system processes not permitted"))
                     .font(.caption2).foregroundStyle(.tertiary)
             }
         }
@@ -516,20 +647,20 @@ struct PopoverView: View {
     // ---- 磁盘 I/O ----
     var ioSection: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("磁盘 I/O").font(.headline)
+            Text(tr("磁盘 I/O", "Disk I/O")).font(.headline)
             if m.snap.ioNow.isEmpty {
-                Text("当前没有明显的磁盘读写").font(.caption).foregroundStyle(.secondary)
+                Text(tr("当前没有明显的磁盘读写", "No significant disk activity")).font(.caption).foregroundStyle(.secondary)
             }
             ForEach(m.snap.ioNow.prefix(4)) { a in
                 HStack {
                     Text(a.name).font(.system(size: 12)).lineLimit(1)
                     Spacer()
-                    Text("读 \(fmtRate(a.readRate)) · 写 \(fmtRate(a.writeRate))")
+                    Text(tr("读 \(fmtRate(a.readRate)) · 写 \(fmtRate(a.writeRate))", "Read \(fmtRate(a.readRate)) · Write \(fmtRate(a.writeRate))"))
                         .font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 }
             }
             if !m.snap.ioCum.isEmpty {
-                Text("累计写入最多（自进程启动）：" + m.snap.ioCum.map { "\($0.name) \(fmtBytes($0.cumWrite))" }.joined(separator: " · "))
+                Text(tr("累计写入最多（自进程启动）：", "Most written since process start: ") + m.snap.ioCum.map { "\($0.name) \(fmtBytes($0.cumWrite))" }.joined(separator: " · "))
                     .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -539,13 +670,13 @@ struct PopoverView: View {
     var whoSection: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("谁在跑测试").font(.headline)
+                Text(tr("谁在跑测试", "Who's running tests")).font(.headline)
                 Spacer()
-                if m.whoTotal > 0 { Text("\(m.whoTotal) 个进程").font(.caption).foregroundStyle(.secondary) }
+                if m.whoTotal > 0 { Text(tr("\(m.whoTotal) 个进程", "\(m.whoTotal) processes")).font(.caption).foregroundStyle(.secondary) }
             }
-            if m.who.isEmpty { Text("当前没有测试进程").font(.caption).foregroundStyle(.secondary) }
+            if m.who.isEmpty { Text(tr("当前没有测试进程", "No test processes")).font(.caption).foregroundStyle(.secondary) }
             ForEach(m.who) { g in
-                let mine = g.who.hasPrefix("回归调度器")
+                let mine = ((g.who.hasPrefix("回归调度器") || g.who.contains("regress.py")) || g.who.contains("regress.py"))
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
                         Image(systemName: mine ? "checkmark.seal.fill" : "person.crop.circle")
@@ -555,7 +686,7 @@ struct PopoverView: View {
                         Text(String(format: "CPU %.0f%%", g.cpu)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
                     }
                     ForEach(g.items) { it in
-                        Text("\(it.label) · \(it.cwd) · 已跑 \(it.elapsed)")
+                        Text(tr("\(it.label) · \(it.cwd) · 已跑 \(it.elapsed)", "\(it.label) · \(it.cwd) · running \(it.elapsed)"))
                             .font(.caption2).foregroundStyle(.secondary).lineLimit(1).padding(.leading, 20)
                     }
                 }
@@ -574,7 +705,7 @@ struct PopoverView: View {
                     .font(.system(size: 28, weight: .semibold, design: .rounded)).monospacedDigit()
                     .foregroundStyle(loadColor(total))
                 Spacer()
-                Text(String(format: "%.1f / %d 核忙碌", total * Double(m.ncpu), m.ncpu))
+                Text(String(format: tr("%.1f / %d 核忙碌", "%.1f / %d cores busy"), total * Double(m.ncpu), m.ncpu))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Chart(m.history) { s in
@@ -597,10 +728,10 @@ struct PopoverView: View {
                 }
             }
             HStack {
-                Text("用户 \(Int((cur?.user ?? 0) * 100))%").foregroundStyle(.secondary)
-                Text("系统 \(Int((cur?.sys ?? 0) * 100))%").foregroundStyle((cur?.sys ?? 0) > 0.3 ? Color.orange : .secondary)
+                Text(tr("用户 \(Int((cur?.user ?? 0) * 100))%", "User \(Int((cur?.user ?? 0) * 100))%")).foregroundStyle(.secondary)
+                Text(tr("系统 \(Int((cur?.sys ?? 0) * 100))%", "System \(Int((cur?.sys ?? 0) * 100))%")).foregroundStyle((cur?.sys ?? 0) > 0.3 ? Color.orange : .secondary)
                 Spacer()
-                Text(m.memFree >= 0 ? "内存空闲 \(m.memFree)%" : "内存 --")
+                Text(m.memFree >= 0 ? tr("内存空闲 \(m.memFree)%", "Memory free \(m.memFree)%") : tr("内存 --", "Memory --"))
                     .foregroundStyle(m.memFree >= 0 && m.memFree < 20 ? Color.red : .secondary)
             }.font(.caption).monospacedDigit()
         }
@@ -610,11 +741,11 @@ struct PopoverView: View {
     var testSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("回归测试").font(.headline)
+                Text(tr("回归测试", "Regression tests")).font(.headline)
                 healthChip
                 Spacer()
                 if let l = m.live, m.health == .running {
-                    Text(String(format: "额度 %.1f 核 · 已用 %@", l.cpu?.allowance ?? 0, fmtDuration(now.timeIntervalSince1970 - l.started)))
+                    Text(String(format: tr("额度 %.1f 核 · 已用 %@", "Quota %.1f cores · used %@"), l.cpu?.allowance ?? 0, fmtDuration(now.timeIntervalSince1970 - l.started)))
                         .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 }
             }
@@ -636,7 +767,7 @@ struct PopoverView: View {
                     }
                 }
             } else {
-                Text("没有测试在跑。把测试进度写到 status.json 即可显示（见 README）")
+                Text(tr("没有测试在跑。把测试进度写到 status.json 即可显示（见 README）", "No tests running. Write test progress to status.json to show it here (see README)"))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -644,11 +775,11 @@ struct PopoverView: View {
 
     @ViewBuilder var healthChip: some View {
         switch m.health {
-        case .running: chip("运行中", .blue)
+        case .running: chip(tr("运行中", "Running"), .blue)
         case .done:
             let bad = (m.live?.suites ?? []).contains { $0.status == "FAIL" || $0.status == "TIMEOUT" }
-            chip(bad ? "有失败" : "已完成", bad ? .red : .green)
-        case .interrupted: chip("已中断", .orange)
+            chip(bad ? tr("有失败", "Failures") : tr("已完成", "Done"), bad ? .red : .green)
+        case .interrupted: chip(tr("已中断", "Interrupted"), .orange)
         case .none: EmptyView()
         }
     }
@@ -687,10 +818,10 @@ struct PopoverView: View {
         case "running":
             let el = s.started.map { fmtDuration(now.timeIntervalSince1970 - $0) } ?? ""
             return "\(s.progress.map { "\($0)% " } ?? "")\(el) ×\(s.workers ?? 1)"
-        case "PASS": return "\(s.tests.map { "\($0) 用例 · " } ?? "")\(fmtDuration(s.seconds ?? 0))"
-        case "FAIL": return "\(s.failures ?? 0)/\(s.tests ?? 0) 失败 · \(fmtDuration(s.seconds ?? 0))"
-        case "BLOCKED": return String((s.reason ?? "阻断").prefix(26))
-        case "queued": return "排队"
+        case "PASS": return "\(s.tests.map { tr("\($0) 用例 · ", "\($0) cases · ") } ?? "")\(fmtDuration(s.seconds ?? 0))"
+        case "FAIL": return tr("\(s.failures ?? 0)/\(s.tests ?? 0) 失败 · \(fmtDuration(s.seconds ?? 0))", "\(s.failures ?? 0)/\(s.tests ?? 0) failed · \(fmtDuration(s.seconds ?? 0))")
+        case "BLOCKED": return String((s.reason ?? tr("阻断", "Blocked")).prefix(26))
+        case "queued": return tr("排队", "Queued")
         default: return s.status
         }
     }
@@ -716,18 +847,18 @@ struct PopoverView: View {
     // ---- 正在做什么 ----
     var procSection: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("正在做什么").font(.headline)
+            Text(tr("正在做什么", "What's running")).font(.headline)
             if m.procs.isEmpty {
-                Text("没有明显占用 CPU 的进程").font(.caption).foregroundStyle(.secondary)
+                Text(tr("没有明显占用 CPU 的进程", "No process using significant CPU")).font(.caption).foregroundStyle(.secondary)
             }
             ForEach(m.procs) { p in
                 HStack(spacing: 6) {
                     Image(systemName: p.category.symbol).foregroundStyle(p.category.color).frame(width: 14)
                     Text(p.label).font(.system(size: 12)).lineLimit(1)
-                    Text(p.category.rawValue).font(.caption2).padding(.horizontal, 4)
+                    Text(p.category.label).font(.caption2).padding(.horizontal, 4)
                         .background(p.category.color.opacity(0.15)).clipShape(Capsule())
                     Spacer()
-                    Text(String(format: "%.1f 核", p.cores)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    Text(String(format: tr("%.1f 核", "%.1f cores"), p.cores)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 }
             }
         }
@@ -952,6 +1083,7 @@ func runHoverSelfTest() -> Bool {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let model = Model()
     let sampler = CPUSampler()
+    let vitalsSampler = VitalsSampler()
     var item: NSStatusItem!
     let popover = NSPopover()
     var hover = HoverState()
@@ -977,13 +1109,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
         if let p = arg("--status") { statusPath = p }
         if args.contains("--selftest") {
-            let a = runHoverSelfTest(), b = runMetricsSelfTest(), c = runWhoSelfTest(), d = runNetworkSelfTest(), e = sensorsSelfTest()   // 不短路：失败时也把各组结果都打出来
-            exit(a && b && c && d && e ? 0 : 1)
+            forceChineseForSelfTest()
+            let a = runHoverSelfTest(), b = runMetricsSelfTest(), c = runWhoSelfTest(), d = runNetworkSelfTest(), e = sensorsSelfTest(), f = vitalsSelfTest(), g = prefsSelfTest()   // 不短路：失败时也把各组结果都打出来
+            exit(a && b && c && d && e && f && g ? 0 : 1)
         }
         if args.contains("--dump") { dump(); exit(0) }
-        if let dir = arg("--snapshot") { snapshot(to: dir); exit(0) }
+        if let dir = arg("--snapshot") {
+            snapshotRendering = true
+            if arg("--lang") == "en" { isEnglish = true } else if arg("--lang") == "zh" { isEnglish = false }   // 只改内存里的值，不写入用户设置
+            snapshot(to: dir, demo: args.contains("--demo")); exit(0)
+        }
 
         NSApp.setActivationPolicy(.accessory)
+        applyAppearance()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.autosaveName = "io.github.loroa123.regressbar"   // 记住用户拖到的位置；菜单栏很挤时不会每次都被丢回隐藏区
         guard let b = item.button else { return }
@@ -1009,6 +1147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func tick() {
         let (total, user, sys, per) = sampler.sample()
         model.push(Sample(t: Date(), total: total, user: user, sys: sys), perCore: per)
+        model.vitals = vitalsSampler.sample()     // 整机磁盘字节 + vm 计数 + GPU，几次 IOKit/host 调用
         model.mem = readMemoryStatus()            // sysctl/statfs 几次系统调用，每秒一次足够便宜
         model.memFree = model.mem.freePercent
         model.drive = readExternalDrive(name: appConfig.externalDriveName ?? "")         // 一次 fileExists + statfs，足够便宜
@@ -1146,15 +1285,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func showMenu() {
         let m = NSMenu()
-        m.addItem(withTitle: "打开最近一次回归报告", action: #selector(openLatest), keyEquivalent: "").target = self
-        m.addItem(withTitle: "在 Finder 中显示 runs 目录", action: #selector(openRuns), keyEquivalent: "").target = self
+        m.addItem(withTitle: tr("打开最近一次回归报告", "Open latest regression report"), action: #selector(openLatest), keyEquivalent: "").target = self
+        m.addItem(withTitle: tr("在 Finder 中显示 runs 目录", "Show runs folder in Finder"), action: #selector(openRuns), keyEquivalent: "").target = self
         m.addItem(.separator())
         for mode in NetBarMode.allCases {                       // 菜单栏上网络那一段显示什么
-            let it = m.addItem(withTitle: "菜单栏网络：" + mode.label, action: #selector(setNetBarMode(_:)), keyEquivalent: "")
+            let it = m.addItem(withTitle: tr("菜单栏网络：", "Menu bar network: ") + mode.label, action: #selector(setNetBarMode(_:)), keyEquivalent: "")
             it.target = self; it.representedObject = mode.rawValue; it.state = mode == netBarMode ? .on : .off
         }
         m.addItem(.separator())
-        m.addItem(withTitle: "退出 RegressBar", action: #selector(quit), keyEquivalent: "q").target = self
+        let langMenu = NSMenu()
+        for l in AppLanguage.allCases {
+            let it = langMenu.addItem(withTitle: l.label, action: #selector(setLanguage(_:)), keyEquivalent: "")
+            it.target = self; it.representedObject = l.rawValue; it.state = l == uiLanguage ? .on : .off
+        }
+        let langItem = NSMenuItem(title: tr("语言", "Language"), action: nil, keyEquivalent: ""); langItem.submenu = langMenu; m.addItem(langItem)
+        let appMenu = NSMenu()
+        for a in AppAppearance.allCases {
+            let it = appMenu.addItem(withTitle: a.label, action: #selector(setAppearance(_:)), keyEquivalent: "")
+            it.target = self; it.representedObject = a.rawValue; it.state = a == uiAppearance ? .on : .off
+        }
+        let appItem = NSMenuItem(title: tr("外观", "Appearance"), action: nil, keyEquivalent: ""); appItem.submenu = appMenu; m.addItem(appItem)
+        m.addItem(.separator())
+        m.addItem(withTitle: tr("退出 RegressBar", "Quit RegressBar"), action: #selector(quit), keyEquivalent: "q").target = self
         item.menu = m; item.button?.performClick(nil); item.menu = nil
     }
     @objc func setNetBarMode(_ sender: NSMenuItem) {
@@ -1162,6 +1314,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         netBarMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: "netBarMode")
         refreshItem()
+    }
+    @objc func setLanguage(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let l = AppLanguage(rawValue: raw) else { return }
+        uiLanguage = l; model.objectWillChange.send(); refreshItem()
+    }
+    @objc func setAppearance(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let a = AppAppearance(rawValue: raw) else { return }
+        uiAppearance = a
     }
     @objc func openRuns() { NSWorkspace.shared.open(URL(fileURLWithPath: runsPath)) }
     @objc func quit() { NSApp.terminate(nil) }
@@ -1259,8 +1419,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         } else { print("regress: 无状态文件（\(statusPath)）") }
     }
 
-    @MainActor func snapshot(to dir: String) {
+    /// 截图用的虚构数据：系统指标（CPU/内存/温度）取真实值，但抹掉一切个人信息——外置盘名、进程与应用名、端口与代理、测试进程。
+    @MainActor func demoize() {
+        model.drive = ExternalDrive()
+        func app(_ n: String, _ gb: Double, _ c: Int) -> AppMem { var a = AppMem(name: n); a.footprint = UInt64(gb * 1_073_741_824); a.rss = a.footprint / 2; a.count = c; return a }
+        model.snap.mem = [app("Browser", 4.2, 38), app("Editor", 2.6, 12), app("Docker", 2.1, 3), app("Chat", 1.4, 9), app("Terminal", 0.9, 4), app("Notes", 0.5, 3)]
+        model.snap.totalFootprint = model.snap.mem.reduce(0) { $0 + $1.footprint }
+        func io(_ n: String, _ r: Double, _ w: Double) -> AppIO { var a = AppIO(name: n); a.readRate = r * 1_048_576; a.writeRate = w * 1_048_576; return a }
+        model.snap.ioNow = [io("Editor", 14.2, 0.6), io("Browser", 6.1, 1.3), io("Docker", 2.0, 4.8)]
+        model.snap.ioCum = []
+        model.procs = [ProcInfo(id: 1, cores: 1.8, label: "build", category: .other), ProcInfo(id: 2, cores: 0.9, label: "python worker", category: .python),
+                       ProcInfo(id: 3, cores: 0.6, label: "Browser", category: .browser), ProcInfo(id: 4, cores: 0.4, label: "Editor", category: .ide)]
+        model.who = []; model.whoTotal = 0; model.live = nil
+        // 固定一组“健康机器”的数值，截图每次一致，也不会因为截图时机器正忙而难看
+        let now = Date()
+        model.history = (0..<90).map { i in
+            let v = 0.30 + 0.12 * sin(Double(i) / 7) + 0.05 * sin(Double(i) / 2.3)
+            return Sample(t: now.addingTimeInterval(Double(i - 90)), total: v, user: v * 0.7, sys: v * 0.3)
+        }
+        model.perCore = [0.52, 0.41, 0.38, 0.33, 0.30, 0.27, 0.22, 0.19, 0.15, 0.12]
+        var mm = MemoryStatus()
+        mm.swapUsed = 2_254_857_830; mm.swapTotal = 9_663_676_416; mm.pressure = 1
+        mm.compressed = 3_221_225_472; mm.freePercent = 46
+        mm.diskFree = 214_000_000_000; mm.diskTotal = 494_000_000_000
+        model.mem = mm; model.memFree = 46
+        var v = VitalsStatus()
+        v.diskRead = 5.2 * 1_048_576; v.diskWrite = 1.4 * 1_048_576; v.pageIn = 4; v.pageOut = 1; v.swapIn = 0; v.swapOut = 0; v.gpuPct = 12
+        model.vitals = v
+        model.net.health = .ok
+        model.net.wifi = WifiInfo(iface: "en0", rssi: -48, noise: -92, txRate: 866, channel: 36)
+        model.net.probes = model.net.probes.map { r in
+            let base = r.spec.direct ? 24.0 : 58.0
+            let hist: [Double?] = (0..<26).map { i in base + 6 * sin(Double(i) / 3) }
+            return ProbeRow(spec: r.spec, stats: ProbeStats(sent: 30, lost: 0, last: base, avg: base + 2, p95: base + 14, jitter: 4, recentLost: 0), history: hist, note: "")
+        }
+        model.net.ports = []; model.net.proxies = []; model.net.reasons = []; model.net.configWarnings = []
+    }
+
+    @MainActor func snapshot(to dir: String, demo: Bool = false) {
         warmUp()
+        if demo { demoize() }
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let r = ImageRenderer(content: PopoverView(m: model).background(Color(nsColor: .windowBackgroundColor)))
         r.scale = 2
@@ -1274,6 +1472,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let dark = ImageRenderer(content: PopoverView(m: model).environment(\.colorScheme, .dark).background(Color(red: 0.16, green: 0.16, blue: 0.17)))
         dark.scale = 2
         if let img = dark.nsImage { png(img, "popover-dark.png") }
+        model.editingLayout = true                                  // 自定义布局页
+        let ed = ImageRenderer(content: PopoverView(m: model).background(Color(nsColor: .windowBackgroundColor)))
+        ed.scale = 2
+        if let img = ed.nsImage { png(img, "layout-editor.png") }
+        model.editingLayout = false
         let cpuNow = Int((model.current?.total ?? 0) * 100)
         for (name, mode) in [("menubar-icon.png", NetBarMode.latency), ("menubar-icon-text.png", NetBarMode.latencyText), ("menubar-icon-rate.png", NetBarMode.rate)] {
             let reading = netBarReading(mode: mode, net: model.net, rates: model.netRateHistory)

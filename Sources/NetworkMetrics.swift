@@ -24,7 +24,7 @@ enum ProbeKind: String { case icmp, tcp, dns, proxy }
 
 enum ProxyProto: String {
     case http, socks5, mixed
-    var label: String { self == .http ? "HTTP" : self == .socks5 ? "SOCKS5" : "混合" }
+    var label: String { self == .http ? "HTTP" : self == .socks5 ? "SOCKS5" : tr("混合", "Mixed") }
 }
 
 struct ProbeSpec: Identifiable, Equatable {
@@ -47,9 +47,9 @@ enum ProbeOutcome: Equatable {
     var note: String {
         switch self {
         case .ok: return ""
-        case .timeout: return "超时"
-        case .refused: return "拒绝连接"
-        case .unreachable: return "无路由"
+        case .timeout: return tr("超时", "Timeout")
+        case .refused: return tr("拒绝连接", "Refused")
+        case .unreachable: return tr("无路由", "No route")
         case .failed(let s): return s
         }
     }
@@ -176,7 +176,7 @@ struct WifiInfo: Equatable {
 }
 
 enum LinkGrade: Int { case good = 0, fair, poor
-    var label: String { ["优", "良", "差"][rawValue] }
+    var label: String { [tr("优", "Good"), tr("良", "Fair"), tr("差", "Poor")][rawValue] }
 }
 
 func wifiGrade(rssi: Int, snr: Int) -> LinkGrade {
@@ -255,17 +255,17 @@ let netConfigPath = NSString(string: "~/.config/regressbar/net.json").expandingT
 func parseNetConfig(_ data: Data) -> (config: NetConfig, warnings: [String]) {
     var cfg = NetConfig(), warns: [String] = []
     guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-          let arr = root["targets"] as? [[String: Any]] else { return (cfg, ["net.json 格式不对：需要 {\"targets\": [...]}"]) }
+          let arr = root["targets"] as? [[String: Any]] else { return (cfg, [tr("net.json 格式不对：需要 {\"targets\": [...]}", "Invalid net.json format: expected {\"targets\": [...]}")]) }
     for (i, t) in arr.enumerated() {
         var host = (t["host"] as? String) ?? ""
         if host == "localhost" { host = "127.0.0.1" }
         let kind = ProbeKind(rawValue: (t["kind"] as? String) ?? "tcp") ?? .tcp
         let port = (t["port"] as? Int) ?? 0
         let label = (t["label"] as? String) ?? "\(host):\(port)"
-        if !isIPv4Literal(host) { warns.append("第 \(i + 1) 项：\(host) 不是 IPv4 字面量，已忽略"); continue }
-        if !probeAllowed(host) { warns.append("第 \(i + 1) 项：\(host) 在禁止探测名单里，已忽略"); continue }
-        if kind == .dns || kind == .proxy { warns.append("第 \(i + 1) 项：kind 只支持 tcp/icmp，已忽略"); continue }
-        if kind == .tcp && !(1...65535).contains(port) { warns.append("第 \(i + 1) 项：端口不合法，已忽略"); continue }
+        if !isIPv4Literal(host) { warns.append(tr("第 \(i + 1) 项：\(host) 不是 IPv4 字面量，已忽略", "Item \(i + 1): \(host) is not an IPv4 literal, ignored")); continue }
+        if !probeAllowed(host) { warns.append(tr("第 \(i + 1) 项：\(host) 在禁止探测名单里，已忽略", "Item \(i + 1): \(host) is on the no-probe list, ignored")); continue }
+        if kind == .dns || kind == .proxy { warns.append(tr("第 \(i + 1) 项：kind 只支持 tcp/icmp，已忽略", "Item \(i + 1): kind must be tcp or icmp, ignored")); continue }
+        if kind == .tcp && !(1...65535).contains(port) { warns.append(tr("第 \(i + 1) 项：端口不合法，已忽略", "Item \(i + 1): invalid port, ignored")); continue }
         cfg.targets.append(ProbeSpec(id: "custom-\(kind.rawValue)-\(host)-\(port)", label: label, kind: kind,
                                      host: host, port: UInt16(clamping: port), direct: false))
     }
@@ -282,10 +282,10 @@ func loadNetConfig() -> (config: NetConfig, warnings: [String]) {
 /// 隧道在时分“直连/经隧道”两种路径；没有隧道时只有一种，标签不带路径。
 func buildProbePlan(tunnel: Bool, nameserver: String?, custom: [ProbeSpec]) -> [ProbeSpec] {
     var out: [ProbeSpec] = []
-    out.append(ProbeSpec(id: "cn-direct", label: tunnel ? "国内 · 直连 ICMP" : "国内 ICMP", kind: .icmp, host: "223.5.5.5", port: 0, direct: tunnel))
-    out.append(ProbeSpec(id: "cn-route", label: tunnel ? "国内 · 经隧道 TCP" : "国内 TCP 443", kind: .tcp, host: "223.5.5.5", port: 443, direct: false))
-    out.append(ProbeSpec(id: "os-route", label: tunnel ? "海外 · 经隧道 TCP" : "海外 TCP 443", kind: .tcp, host: "8.8.8.8", port: 443, direct: false))
-    if let ns = nameserver { out.append(ProbeSpec(id: "dns", label: "DNS 解析", kind: .dns, host: ns, port: 53, direct: false)) }
+    out.append(ProbeSpec(id: "cn-direct", label: tunnel ? tr("国内 · 直连 ICMP", "CN · direct ICMP") : tr("国内 ICMP", "CN ICMP"), kind: .icmp, host: "223.5.5.5", port: 0, direct: tunnel))
+    out.append(ProbeSpec(id: "cn-route", label: tunnel ? tr("国内 · 经隧道 TCP", "CN · via tunnel TCP") : tr("国内 TCP 443", "CN TCP 443"), kind: .tcp, host: "223.5.5.5", port: 443, direct: false))
+    out.append(ProbeSpec(id: "os-route", label: tunnel ? tr("海外 · 经隧道 TCP", "Overseas · via tunnel TCP") : tr("海外 TCP 443", "Overseas TCP 443"), kind: .tcp, host: "8.8.8.8", port: 443, direct: false))
+    if let ns = nameserver { out.append(ProbeSpec(id: "dns", label: tr("DNS 解析", "DNS lookup"), kind: .dns, host: ns, port: 53, direct: false)) }
     out += custom
     return out.filter { probeAllowed($0.host) }
 }
@@ -293,7 +293,7 @@ func buildProbePlan(tunnel: Bool, nameserver: String?, custom: [ProbeSpec]) -> [
 // MARK: - 健康度（纯函数）
 
 enum NetHealth: Int { case unknown = 0, ok, degraded, down
-    var label: String { ["采样中", "正常", "受影响", "断网"][rawValue] }
+    var label: String { [tr("采样中", "Sampling"), tr("正常", "OK"), tr("受影响", "Degraded"), tr("断网", "Offline")][rawValue] }
 }
 
 /// 阈值刻意放宽：海外目标经代理本来就抖（实测 99–1448ms），只有“多数失败”才算受影响，免得常驻告警。
@@ -304,28 +304,28 @@ func evaluateNetHealth(_ rows: [ProbeRow], wifi: WifiInfo?, proxies: [ProxyRow] 
     var why: [String] = []
 
     let domestic = ["cn-direct", "cn-route"].compactMap(row)
-    if !domestic.isEmpty && domestic.allSatisfy({ $0.stats.recentLost >= 3 }) { return (.down, ["国内目标连续 3 次都不通"]) }
+    if !domestic.isEmpty && domestic.allSatisfy({ $0.stats.recentLost >= 3 }) { return (.down, [tr("国内目标连续 3 次都不通", "CN targets failed 3 times in a row")]) }
 
     if let r = row("cn-direct") {
-        if r.stats.lossPct >= 10 { why.append(String(format: "国内直连丢包 %.0f%%", r.stats.lossPct)) }
-        else if r.stats.avg > 150 { why.append("国内直连延迟 \(fmtMs(r.stats.avg))") }
+        if r.stats.lossPct >= 10 { why.append(String(format: tr("国内直连丢包 %.0f%%", "CN direct loss %.0f%%"), r.stats.lossPct)) }
+        else if r.stats.avg > 150 { why.append(tr("国内直连延迟 \(fmtMs(r.stats.avg))", "CN direct latency \(fmtMs(r.stats.avg))")) }
     }
-    if let r = row("cn-route"), r.stats.lossPct >= 30 || r.stats.recentLost >= 3 { why.append("经隧道访问国内不稳") }
-    if let r = row("os-route"), r.stats.lossPct >= 50 { why.append(String(format: "海外访问失败 %.0f%%", r.stats.lossPct)) }
+    if let r = row("cn-route"), r.stats.lossPct >= 30 || r.stats.recentLost >= 3 { why.append(tr("经隧道访问国内不稳", "Unstable to CN via tunnel")) }
+    if let r = row("os-route"), r.stats.lossPct >= 50 { why.append(String(format: tr("海外访问失败 %.0f%%", "Overseas failures %.0f%%"), r.stats.lossPct)) }
     if let r = row("dns") {
-        if r.stats.recentLost >= 3 { why.append("DNS 解析失败") } else if r.stats.avg > 800 { why.append("DNS 解析慢 \(fmtMs(r.stats.avg))") }
+        if r.stats.recentLost >= 3 { why.append(tr("DNS 解析失败", "DNS lookup failed")) } else if r.stats.avg > 800 { why.append(tr("DNS 解析慢 \(fmtMs(r.stats.avg))", "DNS lookup slow \(fmtMs(r.stats.avg))")) }
     }
     // 代理端口：单个异常逐条写，2 个以上合并成一条免得刷屏
     let badProxies = proxies.compactMap { r in proxyProblem(r, minSamples: minSamples).map { (r, $0) } }
     if badProxies.count >= 2 {
-        why.append("\(badProxies.count) 个代理端口异常（" + badProxies.map { ":\($0.0.endpoint.port)" }.joined(separator: " ") + "）")
+        why.append(tr("\(badProxies.count) 个代理端口异常（", "\(badProxies.count) proxy ports failing (") + badProxies.map { ":\($0.0.endpoint.port)" }.joined(separator: " ") + tr("）", ")"))
     } else if let (r, msg) = badProxies.first {
-        why.append("代理 :\(r.endpoint.port)（\(r.endpoint.owner)）\(msg)")
+        why.append(tr("代理 :\(r.endpoint.port)（\(r.endpoint.owner)）\(msg)", "Proxy :\(r.endpoint.port) (\(r.endpoint.owner)) \(msg)"))
     }
     for r in ready where r.id.hasPrefix("port-") || r.id.hasPrefix("custom-") {
-        if r.stats.recentLost >= 3 { why.append("\(r.spec.label) 不通（\(r.note)）") }
+        if r.stats.recentLost >= 3 { why.append(tr("\(r.spec.label) 不通（\(r.note)）", "\(r.spec.label) unreachable (\(r.note))")) }
     }
-    if let w = wifi, wifiGrade(rssi: w.rssi, snr: w.snr) == .poor { why.append("Wi-Fi 信号差（\(w.rssi) dBm，SNR \(w.snr)）") }
+    if let w = wifi, wifiGrade(rssi: w.rssi, snr: w.snr) == .poor { why.append(tr("Wi-Fi 信号差（\(w.rssi) dBm，SNR \(w.snr)）", "Weak Wi-Fi signal (\(w.rssi) dBm, SNR \(w.snr))")) }
     return (why.isEmpty ? .ok : .degraded, why)
 }
 
@@ -385,9 +385,9 @@ func icmpReplyMatches(_ buf: [UInt8], count n: Int, seq: UInt16, token: UInt32) 
 }
 
 func icmpPing(_ host: String, ifIndex: UInt32 = 0, timeout: Double = 1.5) -> ProbeOutcome {
-    guard var addr = ipv4Addr(host, port: 0) else { return .failed("地址无效") }
+    guard var addr = ipv4Addr(host, port: 0) else { return .failed(tr("地址无效", "Invalid address")) }
     let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP)
-    if fd < 0 { return .failed("无法创建 ICMP 套接字") }
+    if fd < 0 { return .failed(tr("无法创建 ICMP 套接字", "Cannot create ICMP socket")) }
     defer { close(fd) }
     bindToInterface(fd, ifIndex)
     var tv = timeval(tv_sec: Int(timeout), tv_usec: Int32((timeout - floor(timeout)) * 1e6))
@@ -409,9 +409,9 @@ func icmpPing(_ host: String, ifIndex: UInt32 = 0, timeout: Double = 1.5) -> Pro
 }
 
 func tcpProbe(_ host: String, _ port: UInt16, ifIndex: UInt32 = 0, timeout: Double = 3.0) -> ProbeOutcome {
-    guard var addr = ipv4Addr(host, port: port) else { return .failed("地址无效") }
+    guard var addr = ipv4Addr(host, port: port) else { return .failed(tr("地址无效", "Invalid address")) }
     let fd = socket(AF_INET, SOCK_STREAM, 0)
-    if fd < 0 { return .failed("无法创建套接字") }
+    if fd < 0 { return .failed(tr("无法创建套接字", "Cannot create socket")) }
     defer { close(fd) }
     bindToInterface(fd, ifIndex)
     _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
@@ -439,13 +439,13 @@ func dnsQueryPacket(id: UInt16, name: String) -> [UInt8] {
 func dnsReplyOutcome(_ buf: [UInt8], count n: Int, id: UInt16) -> ProbeOutcome? {
     guard n >= 12, buf[0] == UInt8(id >> 8), buf[1] == UInt8(id & 0xff), buf[2] & 0x80 != 0 else { return nil }
     let rcode = buf[3] & 0x0f
-    return rcode == 0 || rcode == 3 ? .ok(0) : .failed("DNS 返回码 \(rcode)")
+    return rcode == 0 || rcode == 3 ? .ok(0) : .failed(tr("DNS 返回码 \(rcode)", "DNS rcode \(rcode)"))
 }
 
 func dnsProbe(server: String, name: String = "www.baidu.com", timeout: Double = 1.5) -> ProbeOutcome {
-    guard var addr = ipv4Addr(server, port: 53) else { return .failed("地址无效") }
+    guard var addr = ipv4Addr(server, port: 53) else { return .failed(tr("地址无效", "Invalid address")) }
     let fd = socket(AF_INET, SOCK_DGRAM, 0)
-    if fd < 0 { return .failed("无法创建套接字") }
+    if fd < 0 { return .failed(tr("无法创建套接字", "Cannot create socket")) }
     defer { close(fd) }
     var tv = timeval(tv_sec: Int(timeout), tv_usec: Int32((timeout - floor(timeout)) * 1e6))
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
@@ -625,9 +625,9 @@ func proxyProblem(_ r: ProxyRow, minSamples: Int = 3) -> String? {
     guard !r.endpoint.needsAuth, r.samples >= minSamples else { return nil }
     func down(_ p: ProxyPath) -> Bool { p.stats.sent >= minSamples && p.stats.recentLost >= 3 }
     func wasOK(_ p: ProxyPath) -> Bool { p.stats.sent > p.stats.lost }
-    if down(r.cn) && down(r.os) { return "国内和海外都不通（\(r.os.note)）" }
-    if down(r.os) && wasOK(r.os) { return "海外之前通、现在不通（\(r.os.note)）" }
-    if down(r.cn) && wasOK(r.cn) { return "国内之前通、现在不通（\(r.cn.note)）" }
+    if down(r.cn) && down(r.os) { return tr("国内和海外都不通（\(r.os.note)）", "CN and overseas both unreachable (\(r.os.note))") }
+    if down(r.os) && wasOK(r.os) { return tr("海外之前通、现在不通（\(r.os.note)）", "Overseas was reachable, now down (\(r.os.note))") }
+    if down(r.cn) && wasOK(r.cn) { return tr("国内之前通、现在不通（\(r.cn.note)）", "CN was reachable, now down (\(r.cn.note))") }
     return nil
 }
 
@@ -704,44 +704,44 @@ func proxyProbe(port: UInt16, proto: ProxyProto, target: (host: String, port: UI
     defer { close(fd) }
 
     if proto == .http {
-        guard writeAll(fd, httpConnectRequest(host: target.host, port: target.port)) else { return .failed("写入失败") }
+        guard writeAll(fd, httpConnectRequest(host: target.host, port: target.port)) else { return .failed(tr("写入失败", "Write failed")) }
         var acc: [UInt8] = []
         let end = Array("\r\n\r\n".utf8)
         while !(acc.count >= 4 && (0...(acc.count - 4)).contains { Array(acc[$0..<$0 + 4]) == end }) {
             guard let r = readSome(fd, max: 512, deadlineMs: deadline) else { return .timeout }
-            if r.isEmpty { return .failed("代理关闭了连接") }
+            if r.isEmpty { return .failed(tr("代理关闭了连接", "Proxy closed the connection")) }
             acc += r
-            if acc.count > 4096 { return .failed("HTTP 回复过长") }
+            if acc.count > 4096 { return .failed(tr("HTTP 回复过长", "HTTP reply too long")) }
         }
-        guard let code = parseHttpStatus(acc) else { return .failed("HTTP 回复无法解析") }
-        guard code == 200 else { return .failed(code == 407 ? "需要认证" : "HTTP \(code)") }
+        guard let code = parseHttpStatus(acc) else { return .failed(tr("HTTP 回复无法解析", "Cannot parse HTTP reply")) }
+        guard code == 200 else { return .failed(code == 407 ? tr("需要认证", "Auth required") : "HTTP \(code)") }
     } else {                                                   // socks5 / mixed 都走 SOCKS5
-        guard writeAll(fd, socksGreeting) else { return .failed("写入失败") }
+        guard writeAll(fd, socksGreeting) else { return .failed(tr("写入失败", "Write failed")) }
         guard let g = readExact(fd, 2, deadlineMs: deadline) else { return .timeout }
         switch parseSocksMethodReply(g) {
         case .noAuth: break
-        case .needsAuth: return .failed("需要认证")
-        default: return .failed("不是 SOCKS5")
+        case .needsAuth: return .failed(tr("需要认证", "Auth required"))
+        default: return .failed(tr("不是 SOCKS5", "Not SOCKS5"))
         }
-        guard let req = socksConnectRequest(ipv4: target.host, port: target.port), writeAll(fd, req) else { return .failed("写入失败") }
+        guard let req = socksConnectRequest(ipv4: target.host, port: target.port), writeAll(fd, req) else { return .failed(tr("写入失败", "Write failed")) }
         guard let h = readExact(fd, 4, deadlineMs: deadline) else { return .timeout }
-        guard h.count == 4, h[0] == 5 else { return .failed("SOCKS 回复异常") }
-        guard h[1] == 0 else { return .failed("SOCKS 拒绝(\(h[1]))") }
+        guard h.count == 4, h[0] == 5 else { return .failed(tr("SOCKS 回复异常", "Bad SOCKS reply")) }
+        guard h[1] == 0 else { return .failed(tr("SOCKS 拒绝(\(h[1]))", "SOCKS rejected (\(h[1]))")) }
         var rest = 0
         switch h[3] {
         case 1: rest = 6
         case 4: rest = 18
         case 3: guard let l = readExact(fd, 1, deadlineMs: deadline), l.count == 1 else { return .timeout }; rest = Int(l[0]) + 2
-        default: return .failed("SOCKS 回复异常")
+        default: return .failed(tr("SOCKS 回复异常", "Bad SOCKS reply"))
         }
         guard let tail = readExact(fd, rest, deadlineMs: deadline), tail.count == rest else { return .timeout }
     }
 
     let hello = tlsClientHello(sni: sni, random: (0..<32).map { _ in UInt8.random(in: 0...255) })
-    guard writeAll(fd, hello) else { return .failed("写入失败") }
+    guard writeAll(fd, hello) else { return .failed(tr("写入失败", "Write failed")) }
     guard let first = readSome(fd, max: 64, deadlineMs: deadline) else { return .timeout }
-    if first.isEmpty { return .failed("目标关闭了连接") }
-    return isTLSResponse(first) ? .ok(monotonicMs() - t0) : .failed("目标回复不是 TLS")
+    if first.isEmpty { return .failed(tr("目标关闭了连接", "Target closed the connection")) }
+    return isTLSResponse(first) ? .ok(monotonicMs() - t0) : .failed(tr("目标回复不是 TLS", "Target reply is not TLS"))
 }
 
 // MARK: - 按端口的被动统计（netstat -anv）
@@ -789,10 +789,10 @@ func parseNetstatAnv(_ text: String) -> [NetConn] {
 
 func isLoopbackHost(_ h: String) -> Bool { h == "::1" || h == "localhost" || h.hasPrefix("127.") }
 
-let wellKnownPorts: [UInt16: String] = [
+var wellKnownPorts: [UInt16: String] { [
     22: "SSH", 53: "DNS", 80: "HTTP", 443: "HTTPS", 465: "SMTP", 587: "SMTP", 993: "IMAP",
-    3306: "MySQL", 5432: "PostgreSQL", 6379: "Redis", 9200: "Elasticsearch", 27017: "MongoDB", 5223: "Apple 推送",
-]
+    3306: "MySQL", 5432: "PostgreSQL", 6379: "Redis", 9200: "Elasticsearch", 27017: "MongoDB", 5223: tr("Apple 推送", "Apple Push"),
+] }
 
 enum PortRole: String { case server = "监听", client = "外连" }
 
@@ -1047,10 +1047,10 @@ enum NetBarMode: String, CaseIterable {
     case latency, latencyText, rate, off
     var label: String {
         switch self {
-        case .latency: return "延迟 + 走势"
-        case .latencyText: return "延迟（仅数字，最省地方）"
-        case .rate: return "速率"
-        case .off: return "不显示"
+        case .latency: return tr("延迟 + 走势", "Latency + trend")
+        case .latencyText: return tr("延迟（仅数字，最省地方）", "Latency (number only, compact)")
+        case .rate: return tr("速率", "Rate")
+        case .off: return tr("不显示", "Hidden")
         }
     }
 }
@@ -1082,13 +1082,13 @@ func netBarReading(mode: NetBarMode, net: NetworkStatus, rates: [Double]) -> Net
         let spark = mode == .latency
         let row = net.probes.first { $0.id == "cn-direct" } ?? net.probes.first { $0.id == "cn-route" }
         guard let r = row, r.stats.sent > 0 else { return NetBarReading(text: "…", health: .unknown, values: [], isRate: false, showSpark: spark) }
-        let text = net.health == .down ? "断网" : (r.stats.last.map(fmtMsShort) ?? "丢包")
+        let text = net.health == .down ? tr("断网", "Offline") : (r.stats.last.map(fmtMsShort) ?? tr("丢包", "Loss"))
         return NetBarReading(text: text, health: net.health, values: r.history, isRate: false, showSpark: spark)
     case .rate:
         guard let p = net.ifaces.first(where: { $0.role == "物理" }) ?? net.ifaces.first, let rx = p.rx, let tx = p.tx else {
             return NetBarReading(text: "…", health: net.health, values: rates.map { Optional($0) }, isRate: true)
         }
-        let text = net.health == .down ? "断网" : "↓\(fmtRateShort(rx)) ↑\(fmtRateShort(tx))"
+        let text = net.health == .down ? tr("断网", "Offline") : "↓\(fmtRateShort(rx)) ↑\(fmtRateShort(tx))"
         return NetBarReading(text: text, health: net.health, values: rates.map { Optional($0) }, isRate: true)
     }
 }
@@ -1218,7 +1218,7 @@ final class NetworkSampler {
         order = plan.map { $0.id }
         for s in plan {
             specs[s.id] = s
-            windows[s.id, default: ProbeWindow()].add(results[s.id] ?? .failed("无结果"))
+            windows[s.id, default: ProbeWindow()].add(results[s.id] ?? .failed(tr("无结果", "No result")))
         }
     }
 
@@ -1274,10 +1274,10 @@ final class NetworkSampler {
     private func samplePorts(_ st: inout NetworkStatus, now: Date) {
         func read() -> [NetConn]? { runCapture("/usr/sbin/netstat", ["-anv", "-p", "tcp"]).map(parseNetstatAnv) }
         var proxyLabel: [UInt16: String] = [:]
-        for e in proxyEndpoints { proxyLabel[e.port] = (e.system.isEmpty ? "代理" : "系统代理") + " · " + e.proto.label }
+        for e in proxyEndpoints { proxyLabel[e.port] = (e.system.isEmpty ? tr("代理", "Proxy") : tr("系统代理", "System proxy")) + " · " + e.proto.label }
         if rxScale == nil {                              // 第一次：实测 rxbytes 的倍数；失败就按 1 并在界面标注
             if let f = measureRxFactor() { rxScale = 1 / f; st.rxFactor = f }
-            else { rxScale = 1; st.rxFactor = nil; st.configWarnings.append("rx 校准失败，下行速率可能偏高") }
+            else { rxScale = 1; st.rxFactor = nil; st.configWarnings.append(tr("rx 校准失败，下行速率可能偏高", "rx calibration failed; download rate may read high")) }
         }
         if prevConn == nil, let first = read() {         // 第一次没有基线：先采一次，隔 1 秒再采
             prevConn = aggregatePorts(prev: nil, conns: first, dt: 0, procName: procNames.name).cur

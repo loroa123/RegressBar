@@ -41,8 +41,8 @@ struct MemoryStatus {
     var health: Health {
         healthLevel(swapPct: swapPct, pressure: pressure, diskFreeGB: diskTotal > 0 ? diskFreeGB : .infinity)
     }
-    var thermalLabel: String { ["正常", "轻度", "较高", "严重"][min(max(thermal, 0), 3)] }
-    var pressureLabel: String { pressure >= 4 ? "严重" : pressure >= 2 ? "警告" : "正常" }
+    var thermalLabel: String { [tr("正常", "Normal"), tr("轻度", "Light"), tr("较高", "Elevated"), tr("严重", "Critical")][min(max(thermal, 0), 3)] }
+    var pressureLabel: String { pressure >= 4 ? tr("严重", "Critical") : pressure >= 2 ? tr("警告", "Warning") : tr("正常", "Normal") }
 }
 
 func readMemoryStatus() -> MemoryStatus {
@@ -96,9 +96,9 @@ func readExternalDrive(name: String) -> ExternalDrive {
 }
 
 func driveLine(_ d: ExternalDrive) -> String {
-    d.mounted ? "外置盘 \(d.name) 已连接 · 剩余 \(fmtBytes(d.free))"
-              : externalDependents.isEmpty ? "外置盘 \(d.name) 未连接"
-              : "外置盘 \(d.name) 未连接：\(externalDependents.joined(separator: "、")) 暂不可用"
+    d.mounted ? tr("外置盘 \(d.name) 已连接 · 剩余 \(fmtBytes(d.free))", "External drive \(d.name) connected · \(fmtBytes(d.free)) free")
+              : externalDependents.isEmpty ? tr("外置盘 \(d.name) 未连接", "External drive \(d.name) not connected")
+              : tr("外置盘 \(d.name) 未连接：\(externalDependents.joined(separator: "、")) 暂不可用", "External drive \(d.name) not connected: \(externalDependents.joined(separator: ", ")) unavailable")
 }
 
 // MARK: - 格式化（纯函数）
@@ -151,7 +151,7 @@ func appGroup(path: String, name: String) -> String {
     if let app = path.split(separator: "/").first(where: { $0.hasSuffix(".app") }) {
         return String(app.dropLast(4))
     }
-    if name.hasPrefix("com.apple.WebKit") { return "WebKit 网页进程" }
+    if name.hasPrefix("com.apple.WebKit") { return tr("WebKit 网页进程", "WebKit web content") }
     // 可执行文件名就是版本号（如 ~/.local/share/claude/versions/2.1.328）：用 versions 的上一级目录当名字
     if isVersionLike(name) {
         let parts = path.split(separator: "/").map(String.init)

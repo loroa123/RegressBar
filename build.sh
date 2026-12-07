@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 VERSION="${VERSION:-$(cat VERSION)}"
 MODE="${1:-app}"
 APP="build/RegressBar.app"
-SRCS=(Sources/RegressBar.swift Sources/SystemMetrics.swift Sources/TestWho.swift Sources/NetworkMetrics.swift Sources/NetworkView.swift Sources/Sensors.swift)
+SRCS=(Sources/RegressBar.swift Sources/SystemMetrics.swift Sources/TestWho.swift Sources/NetworkMetrics.swift Sources/NetworkView.swift Sources/Sensors.swift Sources/Vitals.swift Sources/Prefs.swift)
 
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 

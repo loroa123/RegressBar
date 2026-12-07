@@ -183,14 +183,14 @@ struct NetHeroCard: View {
     var body: some View {
         let row = n.probes.first { $0.id == "cn-direct" } ?? n.probes.first { $0.id == "cn-route" }
         let hc = netHealthColor(n.health)
-        let big: (String, String) = n.health == .down ? ("断网", "")
-            : (row?.stats.last.map(splitMs) ?? (row == nil ? ("…", "") : ("丢包", "")))
-        let route = n.defaultIface.isEmpty ? "" : (n.tunnel ? "出口 \(n.physical ?? "?") · 经隧道 \(n.defaultIface)" : "出口 \(n.defaultIface)")
+        let big: (String, String) = n.health == .down ? (tr("断网", "Offline"), "")
+            : (row?.stats.last.map(splitMs) ?? (row == nil ? ("…", "") : (tr("丢包", "Loss"), "")))
+        let route = n.defaultIface.isEmpty ? "" : (n.tunnel ? tr("出口 \(n.physical ?? "?") · 经隧道 \(n.defaultIface)", "Exit \(n.physical ?? "?") · via tunnel \(n.defaultIface)") : tr("出口 \(n.defaultIface)", "Exit \(n.defaultIface)"))
         let have = (row?.stats.sent ?? 0) > 0
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(n.tunnel ? "网络延迟 · 国内直连" : "网络延迟 · 国内").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                    Text(n.tunnel ? tr("网络延迟 · 国内直连", "Latency · China direct") : tr("网络延迟 · 国内", "Latency · China")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
                         Text(verbatim: big.0).font(.system(size: 32, weight: .semibold, design: .rounded))       // 大数字用比例数字，不用等宽
                         if !big.1.isEmpty { Text(verbatim: big.1).font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary) }
@@ -202,8 +202,8 @@ struct NetHeroCard: View {
                     Text(verbatim: route).font(.system(size: 10)).foregroundStyle(.tertiary).lineLimit(1)
                     if have {
                         let lp = row?.stats.lossPct ?? 0
-                        (Text(verbatim: "平均 " + fmtMs(row?.stats.avg) + "  抖动 " + fmtMs(row?.stats.jitter)).foregroundColor(.secondary)
-                            + Text(verbatim: "  丢包 " + String(format: "%.0f%%", lp)).foregroundColor(lp >= 10 ? .orange : Color.secondary))
+                        (Text(verbatim: tr("平均 ", "Avg ") + fmtMs(row?.stats.avg) + tr("  抖动 ", "  Jitter ") + fmtMs(row?.stats.jitter)).foregroundColor(.secondary)
+                            + Text(verbatim: tr("  丢包 ", "  Loss ") + String(format: "%.0f%%", lp)).foregroundColor(lp >= 10 ? .orange : Color.secondary))
                             .font(.system(size: 10)).monospacedDigit().lineLimit(1)
                     }
                 }.padding(.top, 2)
@@ -228,34 +228,34 @@ struct NetLinkCard: View {
     var body: some View {
         // 国内直连已经是顶部的大数字，这里只放“经当前默认路由”的几条
         let paths = n.probes.filter { $0.id != "cn-direct" }
-        NetCard(icon: "wifi", title: "链路与速率", hint: n.wifi.map { "Wi-Fi \($0.iface)" }) {
+        NetCard(icon: "wifi", title: tr("链路与速率", "Link & speed"), hint: n.wifi.map { "Wi-Fi \($0.iface)" }) {
             if let w = n.wifi {
                 let g = wifiGrade(rssi: w.rssi, snr: w.snr)
                 let gc: Color = g == .good ? .green : g == .fair ? .orange : .red
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Image(systemName: "wifi", variableValue: g == .good ? 1 : g == .fair ? 0.6 : 0.3).font(.system(size: 12, weight: .semibold)).foregroundStyle(gc)
-                        Text("信号\(g.label)").font(.system(size: 12, weight: .semibold))
+                        Text(tr("信号\(g.label)", "Signal \(g.label)")).font(.system(size: 12, weight: .semibold))
                         Spacer(minLength: 0)
-                        Text(verbatim: "\(w.rssi) dBm · SNR \(w.snr) · \(Int(w.txRate)) Mbps · 信道 \(w.channel)").font(.system(size: 10)).foregroundStyle(.secondary).monospacedDigit()
+                        Text(verbatim: "\(w.rssi) dBm · SNR \(w.snr) · \(Int(w.txRate)) Mbps · \(tr("信道", "Ch")) \(w.channel)").font(.system(size: 10)).foregroundStyle(.secondary).monospacedDigit()
                     }
                     NetBar(fraction: Double(w.snr) / 50, color: gc, height: 3)       // 信噪比满格 = 50
                 }
             }
             HStack(spacing: 12) {
                 let phys = n.ifaces.first { $0.role == "物理" }
-                tile("arrow.down", "下行", phys?.rx)
-                tile("arrow.up", "上行", phys?.tx)
+                tile("arrow.down", tr("下行", "Down"), phys?.rx)
+                tile("arrow.up", tr("上行", "Up"), phys?.tx)
                 Spacer(minLength: 0)
                 if let t = n.ifaces.first(where: { $0.role == "隧道" }), let rx = t.rx, let tx = t.tx {
                     VStack(alignment: .trailing, spacing: 0) {
-                        Text("隧道 \(t.name)").font(.system(size: 9)).foregroundStyle(.tertiary)
+                        Text(tr("隧道 \(t.name)", "Tunnel \(t.name)")).font(.system(size: 9)).foregroundStyle(.tertiary)
                         Text(verbatim: "↓\(fmtRateShort(rx)) ↑\(fmtRateShort(tx))").font(.system(size: 10)).foregroundStyle(.secondary).monospacedDigit()
                     }
                 }
             }
             Divider().opacity(0.5)
-            if paths.isEmpty { Text("探测中…").font(.system(size: 11)).foregroundStyle(.secondary) }
+            if paths.isEmpty { Text(tr("探测中…", "Probing…")).font(.system(size: 11)).foregroundStyle(.secondary) }
             else {
                 HStack(alignment: .top, spacing: 8) {                                   // 三条路径：一行三个小格，点 = 档位
                     ForEach(paths) { r in pathTile(r) }
@@ -278,7 +278,7 @@ struct NetLinkCard: View {
     func pathTile(_ r: ProbeRow) -> some View {
         let lv = probeLevel(r)
         let failing = r.stats.recentLost >= 3
-        let value = r.stats.last.map { fmtMs($0) } ?? (r.stats.sent == 0 ? "…" : (failing ? r.note : "丢包"))
+        let value = r.stats.last.map { fmtMs($0) } ?? (r.stats.sent == 0 ? "…" : (failing ? r.note : tr("丢包", "Loss")))
         let short = r.spec.label.replacingOccurrences(of: " TCP", with: "").replacingOccurrences(of: " ICMP", with: "")
         return VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 4) {
@@ -287,7 +287,7 @@ struct NetLinkCard: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(verbatim: value).font(.system(size: 13, weight: .semibold)).monospacedDigit().foregroundStyle(failing ? Color.red : .primary)
-                if r.stats.lossPct >= 1 { Text(verbatim: String(format: "丢%.0f%%", r.stats.lossPct)).font(.system(size: 9)).foregroundStyle(Color.orange) }
+                if r.stats.lossPct >= 1 { Text(verbatim: tr("丢", "Loss ") + String(format: "%.0f%%", r.stats.lossPct)).font(.system(size: 9)).foregroundStyle(Color.orange) }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -302,20 +302,20 @@ struct NetProxyCard: View {
     static let wBadge: CGFloat = 30, wPort: CGFloat = 42, wInfo: CGFloat = 118, wCell: CGFloat = 60
 
     var body: some View {
-        NetCard(icon: "arrow.triangle.branch", title: "代理端口", hint: "经此端口的 TLS 首字节") {
-            if n.proxies.isEmpty { Text(n.updated == nil ? "探测中…" : "未发现代理端口").font(.system(size: 11)).foregroundStyle(.secondary) }
+        NetCard(icon: "arrow.triangle.branch", title: tr("代理端口", "Proxy ports"), hint: tr("经此端口的 TLS 首字节", "TLS first byte via this port")) {
+            if n.proxies.isEmpty { Text(n.updated == nil ? tr("探测中…", "Probing…") : tr("未发现代理端口", "No proxy ports found")).font(.system(size: 11)).foregroundStyle(.secondary) }
             else {
                 HStack(spacing: 6) {                         // 列头只写一次，行里就不用重复“国内/海外”
                     Color.clear.frame(width: Self.wBadge, height: 1)
                     Color.clear.frame(width: Self.wPort, height: 1)
                     Color.clear.frame(width: Self.wInfo, height: 1)
-                    Text("国内").font(.system(size: 10)).foregroundStyle(.tertiary).frame(width: Self.wCell, alignment: .leading)
-                    Text("海外").font(.system(size: 10)).foregroundStyle(.tertiary).frame(width: Self.wCell, alignment: .leading)
+                    Text(tr("国内", "China")).font(.system(size: 10)).foregroundStyle(.tertiary).frame(width: Self.wCell, alignment: .leading)
+                    Text(tr("海外", "Overseas")).font(.system(size: 10)).foregroundStyle(.tertiary).frame(width: Self.wCell, alignment: .leading)
                 }
                 VStack(spacing: 4) {
                     ForEach(Array(n.proxies.prefix(6))) { r in row(r) }
                 }
-                if n.proxies.count > 6 { Text("另有 \(n.proxies.count - 6) 个代理端口未显示").font(.system(size: 10)).foregroundStyle(.tertiary) }
+                if n.proxies.count > 6 { Text(tr("另有 \(n.proxies.count - 6) 个代理端口未显示", "\(n.proxies.count - 6) more proxy ports hidden")).font(.system(size: 10)).foregroundStyle(.tertiary) }
             }
         }
     }
@@ -325,7 +325,7 @@ struct NetProxyCard: View {
         return HStack(spacing: 6) {
             Group {
                 if e.system.isEmpty { Text(" ").font(.system(size: 9)) }
-                else { Text("系统").font(.system(size: 9, weight: .semibold)).foregroundStyle(Color.accentColor).padding(.horizontal, 4).padding(.vertical, 1)
+                else { Text(tr("系统", "System")).font(.system(size: 9, weight: .semibold)).foregroundStyle(Color.accentColor).padding(.horizontal, 4).padding(.vertical, 1)
                     .background(Capsule().fill(Color.accentColor.opacity(0.14))) }
             }.frame(width: Self.wBadge, alignment: .leading)
             Text(verbatim: String(e.port)).font(.system(size: 12, weight: .semibold, design: .monospaced)).frame(width: Self.wPort, alignment: .leading)
@@ -345,16 +345,16 @@ struct NetProxyCard: View {
                 Text(verbatim: fmtMs(ms)).font(.system(size: 11, weight: .medium)).monospacedDigit()
                 NetBar(fraction: barFraction(ms, max: Self.scale), color: proxyLatencyLevel(ms).color, height: 3)
             case .lastLost:
-                Text("丢包").font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(tr("丢包", "Loss")).font(.system(size: 11)).foregroundStyle(.secondary)
                 NetBar(fraction: 0, color: .orange, height: 3)
             case .broken:
-                Label("不通", systemImage: "xmark.circle.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(.red)
+                Label(tr("不通", "Unreachable"), systemImage: "xmark.circle.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(.red)
                 NetBar(fraction: 1, color: .red, height: 3)
             case .neverWorked:
-                Text("不转发").font(.system(size: 11)).foregroundStyle(.tertiary)
+                Text(tr("不转发", "Not forwarding")).font(.system(size: 11)).foregroundStyle(.tertiary)
                 Color.clear.frame(height: 3)
             case .sampling:
-                Text(auth ? "需认证" : "…").font(.system(size: 11)).foregroundStyle(.tertiary)
+                Text(auth ? tr("需认证", "Auth required") : "…").font(.system(size: 11)).foregroundStyle(.tertiary)
                 Color.clear.frame(height: 3)
             }
         }.frame(width: Self.wCell, alignment: .leading)
@@ -370,9 +370,9 @@ struct NetPortsCard: View {
         let rows = Array(n.ports.prefix(4))
         let maxRate = rows.map { $0.rate }.max() ?? 0
         let st = n.states
-        let hint = st.established + st.synSent > 0 ? "\(st.established) 已建立 · \(st.synSent) 握手卡住 · \(st.closeWait) 对端已关" : "本机视角 ↓收 ↑发"
-        NetCard(icon: "network", title: "端口流量", hint: hint) {
-            if rows.isEmpty { Text("采样中…").font(.system(size: 11)).foregroundStyle(.secondary) }
+        let hint = st.established + st.synSent > 0 ? tr("\(st.established) 已建立 · \(st.synSent) 握手卡住 · \(st.closeWait) 对端已关", "\(st.established) established · \(st.synSent) handshake stuck · \(st.closeWait) closed by peer") : tr("本机视角 ↓收 ↑发", "This Mac: ↓ in ↑ out")
+        NetCard(icon: "network", title: tr("端口流量", "Port traffic"), hint: hint) {
+            if rows.isEmpty { Text(tr("采样中…", "Sampling…")).font(.system(size: 11)).foregroundStyle(.secondary) }
             VStack(spacing: 5) {
                 ForEach(rows) { r in row(r, maxRate: maxRate) }
             }
@@ -388,14 +388,14 @@ struct NetPortsCard: View {
         return HStack(spacing: 6) {
             Image(systemName: r.role == .server ? "arrow.down.left" : "arrow.up.right")
                 .font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary).frame(width: 12)
-                .help(r.role == .server ? "监听：别人连进来" : "外连：本机连出去")
+                .help(r.role == .server ? tr("监听：别人连进来", "Listening: inbound connections") : tr("外连：本机连出去", "Outbound: this Mac connecting out"))
             Text(verbatim: String(r.port)).font(.system(size: 12, weight: .semibold, design: .monospaced)).frame(width: 46, alignment: .leading)
             (Text(verbatim: r.label.isEmpty ? (who.isEmpty ? "—" : who) : r.label).font(.system(size: 11, weight: .medium))
                 + Text(verbatim: r.label.isEmpty || who.isEmpty ? "" : " · " + who).font(.system(size: 9)).foregroundColor(Color.secondary.opacity(0.7)))
                 .lineLimit(1)
             Spacer(minLength: 2)
             if r.stalled > 0 {
-                Text(verbatim: "卡\(r.stalled)").font(.system(size: 9, weight: .semibold)).foregroundStyle(Color.orange)
+                Text(verbatim: tr("卡\(r.stalled)", "Stuck \(r.stalled)")).font(.system(size: 9, weight: .semibold)).foregroundStyle(Color.orange)
                     .padding(.horizontal, 4).padding(.vertical, 1).background(Capsule().fill(Color.orange.opacity(0.15)))
             }
             Text(verbatim: "×\(r.established)").font(.system(size: 10)).foregroundStyle(.tertiary).monospacedDigit()
