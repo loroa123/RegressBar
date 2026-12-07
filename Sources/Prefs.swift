@@ -60,7 +60,13 @@ var uiAppearance: AppAppearance = AppAppearance(rawValue: UserDefaults.standard.
     didSet { UserDefaults.standard.set(uiAppearance.rawValue, forKey: appearanceKey); applyAppearance() }
 }
 
-func applyAppearance() { NSApp?.appearance = uiAppearance.nsAppearance }
+/// 面板（NSPopover）的外观取自菜单栏按钮所在的窗口，不跟随 NSApp.appearance，所以要单独设；由 AppDelegate 注册。
+var onAppearanceChange: (() -> Void)?
+
+func applyAppearance() {
+    NSApp?.appearance = uiAppearance.nsAppearance
+    onAppearanceChange?()
+}
 
 /// 取当前语言的文案。两种写法都要自然，不要机翻：中文是源文案，英文要简洁。
 @inline(__always) func tr(_ zh: String, _ en: String) -> String { isEnglish ? en : zh }

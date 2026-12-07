@@ -1121,6 +1121,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         NSApp.setActivationPolicy(.accessory)
+        onAppearanceChange = { [weak self] in
+            guard let self else { return }
+            self.popover.appearance = uiAppearance.nsAppearance
+            self.popover.contentViewController?.view.appearance = uiAppearance.nsAppearance
+        }
         applyAppearance()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.autosaveName = "io.github.loroa123.regressbar"   // 记住用户拖到的位置；菜单栏很挤时不会每次都被丢回隐藏区
@@ -1253,6 +1258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func showPopover() {
         guard !popover.isShown, let b = item.button, buttonScreenRect() != nil || keepOpen else { return }
+        popover.appearance = uiAppearance.nsAppearance        // 每次弹出再设一次，确保与设置一致
         popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
         if !heavyBusy { refreshHeavy(full: true) }   // 一弹出就刷新，不等下一个 3s 周期
         refreshNetwork(forcePorts: true)
