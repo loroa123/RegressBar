@@ -1459,7 +1459,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let hist: [Double?] = (0..<26).map { i in base + 6 * sin(Double(i) / 3) }
             return ProbeRow(spec: r.spec, stats: ProbeStats(sent: 30, lost: 0, last: base, avg: base + 2, p95: base + 14, jitter: 4, recentLost: 0), history: hist, note: "")
         }
-        model.net.ports = []; model.net.proxies = []; model.net.reasons = []; model.net.configWarnings = []
+        func path(_ base: Double) -> ProxyPath {
+            ProxyPath(stats: ProbeStats(sent: 30, lost: 0, last: base, avg: base + 3, p95: base + 18, jitter: 5, recentLost: 0),
+                      history: (0..<26).map { i in base + 8 * sin(Double(i) / 3.1) }, note: "")
+        }
+        model.net.proxies = [
+            { var r = ProxyRow(endpoint: ProxyEndpoint(port: 7890, owner: "proxy-app", proto: .mixed, needsAuth: false, system: ["HTTP", "HTTPS", "SOCKS"]))
+              r.cn = path(32); r.os = path(118); r.established = 14; r.rxRate = 48_000; r.txRate = 22_000; return r }(),
+            { var r = ProxyRow(endpoint: ProxyEndpoint(port: 7891, owner: "proxy-app", proto: .socks5, needsAuth: false, system: []))
+              r.cn = path(35); r.os = path(124); r.established = 6; r.rxRate = 9_000; r.txRate = 4_000; return r }(),
+        ]
+        model.net.ports = [
+            PortRow(port: 443, role: .client, label: "HTTPS", procs: ["Browser", "Editor"], established: 134, stalled: 0, closeWait: 2, remotes: 41, backlog: 0, rxRate: 143_000, txRate: 15_000),
+            PortRow(port: 5432, role: .server, label: "", procs: ["database"], established: 8, stalled: 0, closeWait: 0, remotes: 1, backlog: 0, rxRate: 33_000, txRate: 54_000),
+            PortRow(port: 7890, role: .server, label: "", procs: ["proxy-app"], established: 14, stalled: 0, closeWait: 0, remotes: 1, backlog: 0, rxRate: 26_000, txRate: 46_000),
+            PortRow(port: 3000, role: .server, label: "", procs: ["node"], established: 3, stalled: 0, closeWait: 0, remotes: 1, backlog: 0, rxRate: 4_000, txRate: 9_000),
+        ]
+        model.net.states = TCPStates(established: 186, synSent: 0, closeWait: 2, finWait2: 1, timeWait: 24, listen: 31); model.net.reasons = []; model.net.configWarnings = []
     }
 
     @MainActor func snapshot(to dir: String, demo: Bool = false) {
