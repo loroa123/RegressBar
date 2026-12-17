@@ -291,6 +291,7 @@ final class Model: ObservableObject {
     @Published var vitals = VitalsStatus()
     @Published var layout = loadPanelLayout()
     @Published var editingLayout = false
+    var layoutChangedAt = Date.distantPast
     @Published var cpuTemp: [TempSample] = []      // CPU 温度趋势（约 3s 一个样本，保留约 20 分钟）
     @Published var drive = ExternalDrive()
     @Published var net = NetworkStatus()
@@ -336,20 +337,17 @@ struct PopoverView: View {
         let cols = m.editingLayout ? [0, 1, 2] : (m.layout.visibleColumns.isEmpty ? [0] : m.layout.visibleColumns)
         return VStack(alignment: .leading, spacing: 10) {
             if m.editingLayout {
-                layoutEditor
+                if snapshotRendering {
+                    layoutEditor
+                } else {
+                    ScrollView(.vertical) { layoutEditor }
+                        .frame(maxHeight: Self.maxColumnsHeight, alignment: .top)
+                }
             } else {
-                HStack(alignment: .top, spacing: 14) {
-                    ForEach(Array(cols.enumerated()), id: \.element) { i, c in
-                        if i > 0 { Divider() }
-                        VStack(alignment: .leading, spacing: 12) {
-                            let items = m.layout.visible(column: c)
-                            ForEach(Array(items.enumerated()), id: \.element.rawValue) { j, sec in
-                                if j > 0 { Divider() }
-                                sectionView(sec)
-                            }
-                            if items.isEmpty { Text(tr("这一栏没有内容", "Nothing in this column")).font(.caption).foregroundStyle(.secondary) }
-                        }.frame(width: Self.colWidth, alignment: .topLeading)
-                    }
+                if snapshotRendering {
+                    panelColumns(cols)
+                } else {
+                    panelColumns(cols)
                 }
             }
             HStack {
@@ -359,11 +357,37 @@ struct PopoverView: View {
                 if m.editingLayout {
                     Button(tr("恢复默认", "Reset to default")) { m.layout = .factory; savePanelLayout(m.layout) }.buttonStyle(.link).font(.caption)
                 }
-                if !snapshotRendering { Button(m.editingLayout ? tr("完成", "Done") : tr("自定义布局", "Customize layout")) { m.editingLayout.toggle() }.buttonStyle(.link).font(.caption) }
+                if !snapshotRendering { Button(m.editingLayout ? tr("完成", "Done") : tr("自定义布局", "Customize layout")) { m.layoutChangedAt = Date(); m.editingLayout.toggle() }.buttonStyle(.link).font(.caption) }
             }
         }
         .padding(14)
         .frame(width: Self.width(columns: cols.count))
+    }
+
+    func panelColumns(_ cols: [Int]) -> some View {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(Array(cols.enumerated()), id: \.element) { i, c in
+                        if i > 0 { Divider() }
+                        if snapshotRendering {
+                            panelColumn(c)
+                        } else {
+                            ScrollView(.vertical) { panelColumn(c) }
+                                .frame(width: Self.colWidth)
+                                .frame(maxHeight: Self.maxColumnsHeight, alignment: .topLeading)
+                        }
+                    }
+                }
+    }
+
+    func panelColumn(_ c: Int) -> some View {
+                        VStack(alignment: .leading, spacing: 12) {
+                            let items = m.layout.visible(column: c)
+                            ForEach(Array(items.enumerated()), id: \.element.rawValue) { j, sec in
+                                if j > 0 { Divider() }
+                                sectionView(sec)
+                            }
+                            if items.isEmpty { Text(tr("这一栏没有内容", "Nothing in this column")).font(.caption).foregroundStyle(.secondary) }
+                        }.frame(width: Self.colWidth, alignment: .topLeading)
     }
 
     @ViewBuilder func sectionView(_ s: PanelSection) -> some View {
@@ -385,6 +409,12 @@ struct PopoverView: View {
     static let colWidth: CGFloat = 370
     static func width(columns n: Int) -> CGFloat { colWidth * CGFloat(n) + CGFloat(max(0, n - 1)) * 29 + 28 }
     static let panelWidth: CGFloat = width(columns: 3)
+
+    /// 按鼠标所在屏幕限制高度；截图不使用 ScrollView，以支持 ImageRenderer。
+    static var maxColumnsHeight: CGFloat {
+        let screenH = (NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main)?.visibleFrame.height ?? 900
+        return max(300, screenH - 140)
+    }
 
     // ---- 自定义布局：三栏，拖动板块换位置/换栏，眼睛控制显示 ----
     var layoutEditor: some View {
@@ -1280,7 +1310,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let inButton = btn.insetBy(dx: -2, dy: -2).contains(m)
         let inRegion = hoverRegionContains(m, button: btn, panel: panelScreenRect())
         switch hoverStep(&hover, now: Date(), inButton: inButton, inRegion: inRegion,
-                         shown: popover.isShown, keepOpen: keepOpen) {
+                         shown: popover.isShown, keepOpen: keepOpen || model.editingLayout || Date().timeIntervalSince(model.layoutChangedAt) < 1.5) {
         case .show: showPopover()
         case .close: popover.close()      // close()：立即关闭，不走 performClose 的淡出动画
         case .none: break
