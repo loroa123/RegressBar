@@ -50,6 +50,8 @@ Builds are ad-hoc signed by default, and the signature differs on every build, s
 
 Debug flags: `--dump` (print one sample without UI), `--snapshot <dir>` (render the panel to PNG), `--selftest` (deterministic self-test), `--open` (expand the panel on launch).
 
+For public screenshots, use `--snapshot <dir> --demo --lang en` (`--lang zh` for Chinese). Demo mode uses sample data. Without `--demo`, screenshots can show local processes, network details, and test activity.
+
 ## Configuration (optional)
 
 `~/.config/regressbar/config.json`; every field may be omitted:

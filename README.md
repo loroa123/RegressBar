@@ -50,6 +50,8 @@ bash build.sh dist   # universal + DMG，产物 dist/RegressBar-<版本>.dmg
 
 调试参数：`--dump`（无界面打印一次采样）、`--snapshot <目录>`（渲染面板为 PNG）、`--selftest`（确定性自测）、`--open`（启动即展开面板）。
 
+公开分享截图时使用 `--snapshot <目录> --demo --lang zh`（英文用 `--lang en`）。演示模式使用模拟数据。省略 `--demo` 会显示本机进程、网络和测试信息。
+
 ## 配置（可选）
 
 `~/.config/regressbar/config.json`，全部字段可省略：
