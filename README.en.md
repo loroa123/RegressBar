@@ -25,6 +25,18 @@ A native macOS menu-bar system monitor: CPU / memory & swap / disk / temperature
 - **Test progress panel (optional)**: reads a `status.json` and shows test-suite progress and "who is running tests" (pytest/vitest/jest etc. processes attributed to whoever launched them).
 - Opens on hover and closes when you move away, without stealing focus; with the panel closed it uses about 0.5% of one core and 24 MB.
 
+## Panel layout
+
+The panel supports one, two, or three columns. Select “Customize layout” at the bottom of the panel, drag modules between columns, or use the eye icon to hide them. A column with no visible modules collapses automatically. Select “Done” when finished. When content exceeds the available screen height, move the pointer over a column to scroll it independently.
+
+The examples use sample data. The one- and two-column examples show a selection of modules; use the layout editor to show or move the others.
+
+| One column | Two columns |
+| --- | --- |
+| ![One-column layout](docs/layout-one.en.png) | ![Two-column layout](docs/layout-two.en.png) |
+
+The three-column layout is shown at the top of this page.
+
 ## Installation
 
 1. Download `RegressBar-<version>.dmg` from [Releases](../../releases) and drag RegressBar into Applications.
