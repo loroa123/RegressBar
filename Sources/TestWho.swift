@@ -44,11 +44,17 @@ func capture(_ pattern: String, _ s: String) -> String? {
     return String(s[r])
 }
 
-let runnerPattern = #"(\bpytest\b|\bvitest\b|(^|[ /])tsc( |$)|node --test|\bjest\b|playwright test|regress\.py|verify-all\.sh)"#
-let noisePattern = #"(\bgrep\b|/bin/zsh -c|ps -Ao)"#
+// 全进程表每轮只匹配两条固定规则。--run-test 的父进程也带着测试命令，但它可能仍在等锁。
+private let runnerPattern = try! NSRegularExpression(pattern: #"(\bpytest\b|\bvitest\b|(^|[ /])tsc( |$)|node --test|\bjest\b|playwright test| -m unittest\b|regress\.py|verify-all\.sh)"#)
+private let noisePattern = try! NSRegularExpression(pattern: #"(\bgrep\b|/bin/zsh -c|ps -Ao|(^|/)RegressBar\s+--run-test(\s|$))"#)
 
 func findTestProcesses(_ t: [Int32: PsRow], excluding me: Int32 = getpid()) -> [PsRow] {
-    t.values.filter { $0.pid != me && matches(runnerPattern, $0.cmd) && !matches(noisePattern, $0.cmd) }
+    t.values.filter { row in
+        guard row.pid != me else { return false }
+        let range = NSRange(row.cmd.startIndex..., in: row.cmd)
+        return runnerPattern.firstMatch(in: row.cmd, range: range) != nil
+            && noisePattern.firstMatch(in: row.cmd, range: range) == nil
+    }
 }
 
 func ancestors(_ t: [Int32: PsRow], of pid: Int32, limit: Int = 12) -> [PsRow] {
@@ -79,6 +85,12 @@ func launcherOf(_ t: [Int32: PsRow], pid: Int32, mine: Set<Int32> = []) -> Strin
         let model = capture(#"model=([\w.\-]+)"#, c.cmd) ?? "?"
         let ses = capture(#"resume\s+([0-9a-f]{8})"#, c.cmd)
         return tr("Codex 会话 model=\(model)", "Codex session model=\(model)") + (ses.map { " session=" + $0 } ?? "")
+    }
+    // 沙盒或后台终端可能只保留本机运行器这一层祖先。
+    for c in chain where c.cmd.contains("RegressBar --run-test --source") {
+        if let source = capture(#"(?:^|/)RegressBar --run-test --source (codex|claude) -- "#, c.cmd) {
+            return source == "codex" ? "Codex" : "Claude Code"
+        }
     }
     for c in chain {
         if c.cmd.contains("iTerm") || c.cmd.contains("Terminal.app") { return tr("终端里手动启动", "Started manually in a terminal") }
@@ -135,8 +147,7 @@ func shortPath(_ p: String) -> String {
     return p.hasPrefix(home) ? "~" + p.dropFirst(home.count) : p
 }
 
-func collectWho(maxGroups: Int = 4, perGroup: Int = 3) -> (groups: [WhoGroup], total: Int) {
-    let table = readProcessTable()
+func collectWho(_ table: [Int32: PsRow], maxGroups: Int = 4, perGroup: Int = 3) -> (groups: [WhoGroup], total: Int) {
     let hits = findTestProcesses(table)
     let cwds = processCwds(hits.map { $0.pid })
     var groups: [String: WhoGroup] = [:]
@@ -166,6 +177,17 @@ func runWhoSelfTest() -> Bool {
     let t1 = table((1, 0, "/sbin/launchd"), (10, 1, "python -m pytest tests/core -q"), (11, 1, "node /x/node_modules/.bin/vitest run"),
                    (12, 1, "grep pytest"), (13, 1, "/usr/bin/safe-editor"))
     check("普查：识别 pytest/vitest，排除 grep 与无关进程", Set(findTestProcesses(t1, excluding: -1).map { $0.pid }) == [10, 11])
+    let submitted = table((10, 1, "/Applications/RegressBar.app/Contents/MacOS/RegressBar --run-test -- pytest -q"),
+                          (11, 10, "python -m pytest -q"), (12, 1, "RegressBar --run-test -- vitest run"),
+                          (13, 1, "python -m pytesting"), (14, 1, "node --test demo.js"))
+    check("普查：只统计实际测试，不把运行器和排队的命令算作测试进程",
+          Set(findTestProcesses(submitted, excluding: -1).map { $0.pid }) == [11, 14])
+    let hooked = table((100, 1, "/Applications/RegressBar.app/Contents/MacOS/RegressBar --run-test --source codex -- pytest -q"),
+                       (101, 100, "python -m pytest -q"),
+                       (102, 1, "RegressBar --run-test --source claude -- python -m unittest"),
+                       (103, 102, "python -m unittest"))
+    check("自动接入时沿父进程识别测试来源", launcherOf(hooked, pid: 101) == "Codex" && launcherOf(hooked, pid: 103) == "Claude Code")
+    check("自动接入时排除等待中的运行器", Set(findTestProcesses(hooked, excluding: -1).map { $0.pid }) == [101, 103])
 
     let t2 = table((1, 0, "/sbin/launchd"),
                    (20, 1, "python regress.py run"), (21, 20, "python -m pytest tests"),

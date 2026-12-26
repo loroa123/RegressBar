@@ -256,53 +256,49 @@ func classify(_ cmd: String) -> (String, Category) {
     return (exe.isEmpty ? "?" : exe, .other)
 }
 
-func topProcesses(limit: Int = 7) -> [ProcInfo] {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/bin/ps")
-    p.arguments = ["-Ao", "pid=,pcpu=,rss=,command=", "-r"]
-    let pipe = Pipe()
-    p.standardOutput = pipe
-    p.standardError = FileHandle.nullDevice
-    do { try p.run() } catch { return [] }
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
+func topProcesses(_ table: [Int32: PsRow], limit: Int = 7) -> [ProcInfo] {
     let me = getpid()
-    var out: [ProcInfo] = []
-    for line in String(decoding: data, as: UTF8.self).split(separator: "\n").prefix(60) {
-        let f = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
-        guard f.count == 4, let pid = Int32(f[0]), let pcpu = Double(f[1]), pcpu >= 1.0, pid != me else { continue }
-        let cmd = f[3].trimmingCharacters(in: .whitespaces)
-        if cmd.hasPrefix("/bin/ps") { continue }
-        let (label, cat) = classify(cmd)
-        out.append(ProcInfo(id: pid, cores: pcpu / 100.0, label: String(label.prefix(44)), category: cat))
-        if out.count >= limit { break }
-    }
-    return out
+    return table.values.filter { $0.cpu >= 1 && $0.pid != me && !$0.cmd.hasPrefix("/bin/ps") }
+        .sorted { $0.cpu == $1.cpu ? $0.pid < $1.pid : $0.cpu > $1.cpu }
+        .prefix(limit).map { row in
+            let (label, cat) = classify(row.cmd)
+            return ProcInfo(id: row.pid, cores: row.cpu / 100, label: String(label.prefix(44)), category: cat)
+        }
 }
 
 // MARK: - 模型
 
 final class Model: ObservableObject {
-    @Published var history: [Sample] = []
-    @Published var perCore: [Double] = []
-    @Published var memFree: Int = -1
-    @Published var mem = MemoryStatus()
-    @Published var sensors = SensorStatus()
-    @Published var vitals = VitalsStatus()
+    // 收起后 NSHostingController 仍在观察模型。采样只写普通属性，菜单栏照常读取。
+    // 面板打开时由时钟统一发布一轮变化，布局交互仍立即发布。
+    @Published var panelNow = Date()
+    var history: [Sample] = []
+    var perCore: [Double] = []
+    var memFree: Int = -1
+    var mem = MemoryStatus()
+    var sensors = SensorStatus()
+    var vitals = VitalsStatus()
     @Published var layout = loadPanelLayout()
     @Published var editingLayout = false
     var layoutChangedAt = Date.distantPast
-    @Published var cpuTemp: [TempSample] = []      // CPU 温度趋势（约 3s 一个样本，保留约 20 分钟）
-    @Published var drive = ExternalDrive()
-    @Published var net = NetworkStatus()
-    @Published var netRateHistory: [Double] = []     // 物理网卡总速率 B/s，供菜单栏“速率”模式画走势
-    @Published var snap = ProcSnapshot()
-    @Published var who: [WhoGroup] = []
-    @Published var whoTotal = 0
-    @Published var procs: [ProcInfo] = []
+    var cpuTemp: [TempSample] = []      // CPU 温度趋势（约 3s 一个样本，保留约 20 分钟）
+    var drive = ExternalDrive()
+    var net = NetworkStatus()
+    var netRateHistory: [Double] = []     // 物理网卡总速率 B/s，供菜单栏“速率”模式画走势
+    var snap = ProcSnapshot()
+    var who: [WhoGroup] = []
+    var whoTotal = 0
+    var procs: [ProcInfo] = []
     let physicalMemory: UInt64
-    @Published var live: LiveStatus? = nil
-    @Published var health: LiveHealth = .none
+    var live: LiveStatus? = nil
+    var health: LiveHealth = .none
+    var testTasks: TestTasksState = .loading
+    @Published var recentResultsExpanded = false
+    var runningTest: RunningTest?
+    var runningJob: TestTask? {
+        guard case .ready(let active, _) = testTasks else { return nil }
+        return active.first { $0.state == "running" }
+    }
     let ncpu: Int
     init(physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory,
          ncpu: Int = ProcessInfo.processInfo.activeProcessorCount) {
@@ -310,6 +306,11 @@ final class Model: ObservableObject {
         self.ncpu = ncpu
     }
     var current: Sample? { history.last }
+
+    func prepareForPanelOpen() {
+        if recentResultsExpanded { recentResultsExpanded = false }
+        panelNow = Date()
+    }
 
     func push(_ s: Sample, perCore: [Double]) {
         history.append(s)
@@ -329,9 +330,49 @@ func fmtDuration(_ s: Double) -> String {
 /// 截图渲染时为 true：ImageRenderer 画不了按钮，截图里把它们藏起来
 var snapshotRendering = false
 
+private struct TestlockFailureDisclosure: View {
+    let label: String
+    let jobID: String?
+    @State private var expanded = false
+    @State private var details: [String]?
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            if expanded {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let details, !details.isEmpty {
+                        ForEach(details, id: \.self) { detail in
+                            Text(detail == "Assertion found extra fields"
+                                 ? tr("断言参数含有额外字段", detail) : detail)
+                        }
+                    } else if details != nil || jobID == nil {
+                        Text(tr("没有可用的摘要，请查看原终端或 Testlock 作业输出。",
+                                "No summary available. Check the original terminal or Testlock job output."))
+                    } else {
+                        Text(tr("正在读取失败摘要…", "Reading failure summary…"))
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(.secondary)
+                .task(id: jobID) {
+                    guard let jobID else { return }
+                    details = nil
+                    let summary = await Task.detached(priority: .utility) {
+                        TestlockReader().failureDetails(jobID: jobID)
+                    }.value
+                    if !Task.isCancelled { details = summary }
+                }
+            }
+        } label: {
+            Text(label).foregroundStyle(.red)
+        }
+        .font(.caption2)
+    }
+}
+
 struct PopoverView: View {
     @ObservedObject var m: Model
-    var now: Date = Date()
+    var now: Date { m.panelNow }
 
     var body: some View {
         let cols = m.editingLayout ? [0, 1, 2] : (m.layout.visibleColumns.isEmpty ? [0] : m.layout.visibleColumns)
@@ -706,9 +747,15 @@ struct PopoverView: View {
             HStack {
                 Text(tr("谁在跑测试", "Who's running tests")).font(.headline)
                 Spacer()
-                if m.whoTotal > 0 { Text(tr("\(m.whoTotal) 个进程", "\(m.whoTotal) processes")).font(.caption).foregroundStyle(.secondary) }
+                if m.whoTotal > 0 { Text(tr("\(m.whoTotal) 个进程", m.whoTotal == 1 ? "1 process" : "\(m.whoTotal) processes")).font(.caption).foregroundStyle(.secondary) }
             }
-            if m.who.isEmpty { Text(tr("当前没有测试进程", "No test processes")).font(.caption).foregroundStyle(.secondary) }
+            if m.who.isEmpty {
+                if !m.layout.hidden.contains(PanelSection.test.rawValue), let job = m.runningJob {
+                    Text((taskSource(job) ?? "RegressBar") + " · " + taskTitle(job)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                } else {
+                    Text(m.runningTest == nil ? tr("当前没有测试进程", "No test processes") : tr("本机测试运行中", "Local test running")).font(.caption).foregroundStyle(.secondary)
+                }
+            }
             ForEach(m.who) { g in
                 let mine = ((g.who.hasPrefix("回归调度器") || g.who.contains("regress.py")) || g.who.contains("regress.py"))
                 VStack(alignment: .leading, spacing: 1) {
@@ -776,7 +823,9 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(tr("回归测试", "Regression tests")).font(.headline)
-                healthChip
+                if (m.runningTest != nil || m.runningJob != nil) && m.health != .running {
+                    chip(m.runningJob?.testlock == nil ? tr("本机运行中", "Running locally") : tr("运行中", "Running"), .blue)
+                } else { healthChip }
                 Spacer()
                 if let l = m.live, m.health == .running {
                     Text(String(format: tr("额度 %.1f 核 · 已用 %@", "Quota %.1f cores · used %@"), l.cpu?.allowance ?? 0, fmtDuration(now.timeIntervalSince1970 - l.started)))
@@ -800,9 +849,142 @@ struct PopoverView: View {
                         ForEach(groups[g] ?? []) { s in suiteRow(s) }
                     }
                 }
-            } else {
-                Text(tr("没有测试在跑。把测试进度写到 status.json 即可显示（见 README）", "No tests running. Write test progress to status.json to show it here (see README)"))
-                    .font(.caption).foregroundStyle(.secondary)
+                Divider()
+            }
+            testTasksSection
+        }
+    }
+
+    @ViewBuilder var testTasksSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if m.live != nil { Text(tr("本机测试任务", "Local test tasks")).font(.subheadline.bold()) }
+            switch m.testTasks {
+            case .loading: Text(tr("正在读取测试任务…", "Loading test jobs…")).font(.caption).foregroundStyle(.secondary)
+            case .failed: Text(tr("无法读取本机任务记录", "Could not read local test tasks")).font(.caption).foregroundStyle(.secondary)
+            case .ready(let active, let done):
+                if active.isEmpty {
+                    Text(done.isEmpty ? tr("暂无本机任务。右键菜单可设置自动接入测试。", "No local tasks. Right-click to connect test commands.") : tr("没有运行中或排队的任务", "No running or queued jobs")).font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(active) { job in testTaskRow(job) }
+                if !done.isEmpty {
+                    if snapshotRendering { recentResultsHeader(done.count) }
+                    else {
+                        Button { m.recentResultsExpanded.toggle() } label: { recentResultsHeader(done.count) }
+                            .buttonStyle(.plain)
+                            .accessibilityValue(m.recentResultsExpanded ? tr("已展开", "Expanded") : tr("已折叠", "Collapsed"))
+                    }
+                    if m.recentResultsExpanded {
+                        ForEach(done) { job in testTaskRow(job) }
+                    }
+                }
+            }
+        }
+    }
+
+    func recentResultsHeader(_ count: Int) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: m.recentResultsExpanded ? "chevron.down" : "chevron.right")
+                .font(.system(size: 10, weight: .semibold)).frame(width: 10).accessibilityHidden(true)
+            Text(tr("最近结果", "Recent results")).font(.caption.bold())
+            chip(String(count), .secondary)
+            Spacer(minLength: 0)
+        }.foregroundStyle(.secondary).frame(minHeight: 22).contentShape(Rectangle())
+    }
+
+    func taskSource(_ job: TestTask) -> String? {
+        if job.testlock != nil { return (job.source.map { $0.name + " · " } ?? "") + "Testlock" }
+        if job.isScript == true { return tr("脚本", "Script") }
+        return job.source?.name
+    }
+
+    func taskTitle(_ job: TestTask) -> String {
+        if job.testlock != nil && job.title == "Script" { return tr("脚本", "Script") }
+        return job.title
+    }
+
+    func taskWait(_ job: TestTask) -> String {
+        guard let external = job.testlock else { return tr("等待其他测试结束", "Waiting for another test") }
+        switch external.reason {
+        case "mem": return tr("等待可用内存", "Waiting for memory")
+        case "cores", "cpu": return tr("等待可用 CPU", "Waiting for CPU capacity")
+        case "ahead": return tr("等待前面的任务", "Waiting for earlier jobs")
+        case "key_held": return tr("等待独占资源释放", "Waiting for an exclusive resource")
+        case "heavy_slot": return tr("等待重任务名额", "Waiting for a heavy job slot")
+        case "weighing": return tr("正在选择运行位置", "Selecting where to run")
+        default: return tr("等待 Testlock 调度", "Waiting for Testlock")
+        }
+    }
+
+    func testTaskRow(_ job: TestTask) -> some View {
+        let active = job.state == "running" || job.state == "queued"
+        let progress = m.runningTest?.id == job.id ? m.runningTest?.progress : job.progress
+        let status = job.state == "running" ? tr("运行中", "Running") : job.state == "queued" ? tr("排队", "Queued") : job.state == "ok" ? tr("成功", "Passed") : job.state == "failed" ? tr("失败", "Failed") : tr("已中断", "Interrupted")
+        let started: Double? = job.state == "queued" ? job.submitted : job.started
+        let elapsed = active ? started.map { max(0, now.timeIntervalSince1970 - $0) } : job.started.flatMap { start in job.ended.map { max(0, $0 - start) } }
+        let completedPercent = (progress?.percent).map { min(100, max(0, $0)) }
+        let timeBar: (percent: Int, overrun: Bool)?
+        if job.state == "running", completedPercent == nil, let elapsed, let expected = job.expected,
+           elapsed.isFinite, expected.isFinite, expected > 0 {
+            timeBar = (Int(min(1, elapsed / expected) * 100), elapsed > expected)
+        } else {
+            timeBar = nil
+        }
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                if let source = taskSource(job) { chip(source, .secondary).fixedSize() }
+                Text(taskTitle(job)).font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                if job.state == "running" {
+                    if let completedPercent {
+                        Text("\(completedPercent)%").font(.caption.bold()).monospacedDigit().foregroundStyle(.blue)
+                    } else if timeBar != nil {
+                        Text(tr("耗时", "Elapsed")).font(.caption2).foregroundStyle(.secondary)
+                            .help(tr("按已用时间和预计时长绘制", "Based on elapsed time and estimated duration"))
+                    } else {
+                        Text(tr("进度未知", "Progress unknown")).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                Text(status).font(.caption).foregroundStyle(job.state == "failed" ? Color.red : .secondary)
+            }
+            if job.state == "queued" { Text(taskWait(job)).font(.caption2).foregroundStyle(.secondary).lineLimit(2) }
+            HStack(spacing: 8) {
+                if job.state == "running", let p = progress {
+                    if let total = p.total, job.testlock?.files == true { Text(tr("文件 \(p.completed)/\(total)", "\(p.completed)/\(total) files")) }
+                    else if let total = p.total { Text(tr("已完成 \(p.completed)/\(total)", "\(p.completed)/\(total) completed")) }
+                    else if p.completed > 0 { Text(tr("已完成 \(p.completed) 项", "\(p.completed) completed")) }
+                }
+                if let elapsed { Text((job.state == "queued" ? tr("已等待 ", "Waiting ") : tr("已用 ", "Elapsed ")) + fmtDuration(elapsed)) }
+                if job.state == "running", let expected = job.expected, let elapsed {
+                    Text(elapsed > expected ? tr("超过预计时间", "Beyond estimate") : tr("预计剩余 ", "Remaining ~") + fmtDuration(expected - elapsed))
+                }
+                else if job.state == "running" { Text(tr("剩余时间未知", "Remaining time unknown")) }
+                else if job.state == "queued", let expected = job.expected { Text(tr("预计运行 ", "Expected runtime ~") + fmtDuration(expected)) }
+                if let counts = job.counts { Text(counts) }
+                else if !active, let p = progress, p.completed > 0 {
+                    Text(tr("已报告 \(p.completed) 项", "\(p.completed) reported"))
+                }
+                if !active, let ended = job.ended {
+                    Spacer(minLength: 0)
+                    let ago = fmtDuration(now.timeIntervalSince1970 - ended)
+                    Text(tr("\(ago) 前", "\(ago) ago")).fixedSize()
+                }
+            }.font(.caption2).monospacedDigit().foregroundStyle(.secondary)
+            if job.state == "running" {
+                if let completedPercent {
+                    bar(progress: completedPercent, height: 2).accessibilityHidden(true)
+                } else if let timeBar {
+                    bar(progress: timeBar.percent, color: timeBar.overrun ? .orange : .secondary, height: 2)
+                        .accessibilityHidden(true)
+                }
+            }
+            ForEach(job.failures, id: \.self) { failure in Text(failure).font(.caption2).foregroundStyle(.red).lineLimit(2) }
+            if job.state == "failed" && job.failures.isEmpty {
+                let label = job.exitCode.map { tr("退出码 \($0)", "Exit code \($0)") } ?? tr("失败详情", "Failure details")
+                if let external = job.testlock, !snapshotRendering {
+                    TestlockFailureDisclosure(label: label, jobID: external.jobID)
+                } else {
+                    Text(label).font(.caption2).foregroundStyle(.red)
+                }
             }
         }
     }
@@ -837,14 +1019,14 @@ struct PopoverView: View {
 
     /// 纯 SwiftUI 进度条：不依赖 AppKit 控件，弹窗与离屏渲染都能正常显示。
     /// progress 为 nil（vitest 等没有百分比的 suite）时画一条整条的淡色“进行中”条。
-    func bar(progress: Int?) -> some View {
+    func bar(progress: Int?, color: Color = .blue, height: CGFloat = 4) -> some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.secondary.opacity(0.18))
-                Capsule().fill(Color.blue.opacity(progress == nil ? 0.35 : 0.9))
+                Capsule().fill(color.opacity(progress == nil ? 0.35 : 0.9))
                     .frame(width: g.size.width * CGFloat(progress ?? 100) / 100)
             }
-        }.frame(height: 4)
+        }.frame(height: height)
     }
 
     func detail(_ s: LiveSuite) -> String {
@@ -1064,6 +1246,28 @@ func runHoverSelfTest() -> Bool {
     let t0 = Date(timeIntervalSince1970: 1000)
     func at(_ dt: Double) -> Date { t0.addingTimeInterval(dt) }
 
+    let model = Model()
+    var updates = 0
+    let observer = model.objectWillChange.sink { updates += 1 }
+    model.push(Sample(t: t0, total: 0.5, user: 0.4, sys: 0.1), perCore: [0.5])
+    model.mem = MemoryStatus()
+    model.cpuTemp = [TempSample(t: t0, max: 65, avg: 60)]
+    model.net = NetworkStatus()
+    model.snap = ProcSnapshot()
+    check("收起时采样继续，图表不刷新", model.current?.total == 0.5 && updates == 0)
+    model.panelNow = at(2)
+    check("面板时钟统一刷新采样结果", updates == 1 && model.panelNow == at(2))
+    model.editingLayout.toggle()
+    check("编辑布局立即刷新", updates == 2)
+    observer.cancel()
+
+    check("最近结果初始收起", !model.recentResultsExpanded)
+    model.recentResultsExpanded.toggle()
+    model.panelNow = at(3)
+    check("面板刷新保留展开状态", model.recentResultsExpanded)
+    model.prepareForPanelOpen()
+    check("重新打开面板收起最近结果", !model.recentResultsExpanded)
+
     // —— 弹出 ——
     var s = HoverState()
     check("鼠标刚进入图标：延迟内不弹", hoverStep(&s, now: at(0), inButton: true, inRegion: true, shown: false) == .none)
@@ -1133,6 +1337,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var lastNetProxy = Date.distantPast
     var netBarMode: NetBarMode = NetBarMode(rawValue: UserDefaults.standard.string(forKey: "netBarMode") ?? "") ?? .latency
     var statusPath = defaultStatusPath
+    var taskReader = TestTaskReader()
+    var showTestlockTasks = UserDefaults.standard.bool(forKey: "showTestlockTasks")
+    let runningReader = RunningTestReader()
+    var tasksBusy = false
+    var lastTasks = Date.distantPast
     var args = CommandLine.arguments
 
     func arg(_ name: String) -> String? {
@@ -1144,8 +1353,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if let p = arg("--status") { statusPath = p }
         if args.contains("--selftest") {
             forceChineseForSelfTest()
-            let a = runHoverSelfTest(), b = runMetricsSelfTest(), c = runWhoSelfTest(), d = runNetworkSelfTest(), e = sensorsSelfTest(), f = vitalsSelfTest(), g = prefsSelfTest()   // 不短路：失败时也把各组结果都打出来
-            exit(a && b && c && d && e && f && g ? 0 : 1)
+            let a = runHoverSelfTest(), b = runMetricsSelfTest(), c = runWhoSelfTest(), d = runNetworkSelfTest(), e = sensorsSelfTest(), f = vitalsSelfTest(), g = prefsSelfTest(), h = testTasksSelfTest()
+            exit(a && b && c && d && e && f && g && h ? 0 : 1)
         }
         if args.contains("--dump") { dump(); exit(0) }
         if let dir = arg("--snapshot") {
@@ -1154,6 +1363,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             snapshot(to: dir, demo: args.contains("--demo")); exit(0)
         }
 
+        // CLI、截图和自测都在此前退出。已有菜单栏实例时避免再注册一枚图标。
+        if let id = Bundle.main.bundleIdentifier,
+           NSRunningApplication.runningApplications(withBundleIdentifier: id).contains(where: {
+               $0.processIdentifier != getpid() && $0.activationPolicy == .accessory && $0.isFinishedLaunching && !$0.isTerminated
+           }) {
+            fputs("RegressBar is already running.\n", stderr)
+            exit(0)
+        }
         NSApp.setActivationPolicy(.accessory)
         onAppearanceChange = { [weak self] in
             guard let self else { return }
@@ -1168,7 +1385,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         b.action = #selector(clicked(_:))
         b.sendAction(on: [.leftMouseUp, .rightMouseUp])
 
-        let host = NSHostingController(rootView: PopoverView(m: model, now: Date()))
+        let host = NSHostingController(rootView: PopoverView(m: model))
         host.sizingOptions = [.preferredContentSize]
         popover.contentViewController = host
         popover.behavior = .applicationDefined
@@ -1196,16 +1413,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         let (live, health) = readLive(path: statusPath)
         model.live = live; model.health = health
+        let currentTest = runningReader.read()
+        if currentTest != model.runningTest {
+            if currentTest?.id != model.runningTest?.id { lastTasks = .distantPast }
+            model.runningTest = currentTest
+        }
         // 重采样（ps / libproc / lsof，约 0.1–0.2s）：面板打开时每 3s 一次；关闭时只每 15s 轻量采一次内存与 I/O，保持速率基线
         let interval: TimeInterval = popover.isShown ? 3 : 15
         if !heavyBusy && (Date().timeIntervalSince(lastHeavy) >= interval || model.snap.mem.isEmpty) {
             refreshHeavy(full: popover.isShown || model.procs.isEmpty)
         }
         refreshNetwork()
+        if popover.isShown && Date().timeIntervalSince(lastTasks) >= 3 { refreshTestTasks() }
         refreshItem()
-        if popover.isShown, let host = popover.contentViewController as? NSHostingController<PopoverView> {
-            host.rootView = PopoverView(m: model, now: Date())   // 让耗时/进度随秒刷新
-        }
+        if popover.isShown { refreshPanelClock() }
+    }
+
+    func refreshPanelClock() {
+        model.panelNow = Date()
     }
 
     /// full=false：只更新内存/I/O 快照（保持 I/O 速率基线）；full=true：连同 CPU 大户与“谁在跑测试”一起更新
@@ -1215,8 +1440,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self else { return }
             let snap = self.procSampler.sample()
-            let procs = full ? topProcesses() : nil
-            let who = full ? collectWho() : nil
+            let table = full ? readProcessTable() : nil
+            let procs = table.map { topProcesses($0) }
+            let who = table.map { collectWho($0) }
             DispatchQueue.main.async {
                 self.model.snap = snap
                 if let procs { self.model.procs = procs }
@@ -1273,6 +1499,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             case .none: break
             }
         }
+        if model.health != .running, let running = model.runningTest {
+            dot = .systemBlue
+            progress = running.progress.percent.map { Double(max(0, min(100, $0))) / 100 }
+        }
         let tl = tempLevel(cpuMax: model.sensors.cpuMax)
         let alarm: NSColor? = (model.mem.health == .critical || tl == .hot) ? .systemRed : (model.mem.health == .strained || tl == .warm) ? .systemOrange : nil
         let netDot: NSColor? = model.net.health == .down ? .systemRed : model.net.health == .degraded ? .systemOrange : nil
@@ -1292,10 +1522,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func showPopover() {
         guard !popover.isShown, let b = item.button, buttonScreenRect() != nil || keepOpen else { return }
+        model.prepareForPanelOpen()
         popover.appearance = uiAppearance.nsAppearance        // 每次弹出再设一次，确保与设置一致
         popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
+        refreshTestTasks()
         if !heavyBusy { refreshHeavy(full: true) }   // 一弹出就刷新，不等下一个 3s 周期
         refreshNetwork(forcePorts: true)
+    }
+
+    func refreshTestTasks() {
+        guard popover.isShown, !tasksBusy, !model.editingLayout, !model.layout.hidden.contains(PanelSection.test.rawValue) else { return }
+        tasksBusy = true
+        lastTasks = Date()
+        DispatchQueue.global(qos: .utility).async { [weak self, taskReader, showTestlockTasks] in
+            let state = taskReader.readChanges(includeTestlock: showTestlockTasks)
+            DispatchQueue.main.async {
+                if let self, let state, self.taskReader === taskReader {
+                    self.model.testTasks = state
+                    if self.popover.isShown { self.refreshPanelClock() }
+                }
+                self?.tasksBusy = false
+            }
+        }
     }
 
     /// 每 0.12s 读一次鼠标位置并交给状态机；不依赖任何鼠标事件。
@@ -1327,6 +1575,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let m = NSMenu()
         m.addItem(withTitle: tr("打开最近一次回归报告", "Open latest regression report"), action: #selector(openLatest), keyEquivalent: "").target = self
         m.addItem(withTitle: tr("在 Finder 中显示 runs 目录", "Show runs folder in Finder"), action: #selector(openRuns), keyEquivalent: "").target = self
+        let testMenu = NSMenu()
+        for client in TestClient.allCases {
+            let enabled = try? configureTestHook(.status, for: client)
+            let label = enabled == nil ? client.name + tr("（配置不可读）", " (settings unavailable)") : client.name
+            let option = testMenu.addItem(withTitle: label, action: enabled == nil ? nil : #selector(toggleTestHook(_:)), keyEquivalent: "")
+            option.target = self; option.representedObject = client.rawValue
+            option.state = enabled == true ? .on : .off
+        }
+        let connect = NSMenuItem(title: tr("自动接入测试", "Connect test commands"), action: nil, keyEquivalent: "")
+        connect.submenu = testMenu
+        m.addItem(connect)
+        let display = m.addItem(withTitle: tr("显示 Testlock 任务（只读）", "Show Testlock tasks (read-only)"), action: #selector(toggleTestlockTasks), keyEquivalent: "")
+        display.target = self
+        display.state = showTestlockTasks ? .on : .off
         m.addItem(.separator())
         for mode in NetBarMode.allCases {                       // 菜单栏上网络那一段显示什么
             let it = m.addItem(withTitle: tr("菜单栏网络：", "Menu bar network: ") + mode.label, action: #selector(setNetBarMode(_:)), keyEquivalent: "")
@@ -1348,6 +1610,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         m.addItem(.separator())
         m.addItem(withTitle: tr("退出 RegressBar", "Quit RegressBar"), action: #selector(quit), keyEquivalent: "q").target = self
         item.menu = m; item.button?.performClick(nil); item.menu = nil
+    }
+    @objc func toggleTestlockTasks() {
+        showTestlockTasks.toggle()
+        UserDefaults.standard.set(showTestlockTasks, forKey: "showTestlockTasks")
+        taskReader = TestTaskReader()  // 清除外部缓存，也让正在返回的旧结果失效。
+        if !showTestlockTasks, case .ready(let active, let done) = model.testTasks {
+            model.testTasks = .ready(active.filter { $0.testlock == nil }, done.filter { $0.testlock == nil })
+            if popover.isShown { refreshPanelClock() }
+        }
+        lastTasks = .distantPast
+        refreshTestTasks()
+    }
+
+    @objc func toggleTestHook(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let client = TestClient(rawValue: raw) else { return }
+        let enable = sender.state != .on
+        if enable {
+            let alert = NSAlert()
+            alert.messageText = tr("接入 \(client.name) 的测试命令？", "Connect tests from \(client.name)?")
+            let note = client == .codex ? tr("启用后，在 Codex 的 /hooks 中审阅新条目。", "Review this entry in Codex /hooks after enabling.") : tr("请在新的 Claude Code 会话中使用。", "Start a new Claude Code session after enabling.")
+            alert.informativeText = tr("为当前用户添加 Bash Hook，识别的测试将逐个运行。统计和失败用例名仅保留在本机。", "Add a Bash hook for this user. Recognized tests run one at a time. Counts and failed test names stay on this Mac.") + "\n\n" + note + "\n" + client.settings.path
+            alert.addButton(withTitle: tr("启用", "Enable"))
+            alert.addButton(withTitle: tr("取消", "Cancel"))
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        do { _ = try configureTestHook(enable ? .enable : .disable, for: client) }
+        catch {
+            let alert = NSAlert()
+            alert.messageText = tr("未能更新 \(client.name) 配置", "Could not update \(client.name) settings")
+            alert.informativeText = tr("请检查文件格式和写入权限。", "Check the file format and write permissions.") + "\n" + client.settings.path
+            alert.runModal()
+        }
     }
     @objc func setNetBarMode(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let mode = NetBarMode(rawValue: raw) else { return }
@@ -1391,10 +1685,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         model.cpuTemp = appendTempSample(model.cpuTemp, max: model.sensors.cpuMax, avg: model.sensors.cpuAvg)
         model.drive = readExternalDrive(name: appConfig.externalDriveName ?? "")         // 与 tick() 保持一致；漏掉它会让 --dump/--snapshot 误报“未连接”
         model.snap = procSampler.sample()         // 距第一次约 1.6s，I/O 速率有了
-        model.procs = topProcesses()
-        let w = collectWho(); model.who = w.groups; model.whoTotal = w.total
+        let table = readProcessTable()
+        model.procs = topProcesses(table)
+        let w = collectWho(table); model.who = w.groups; model.whoTotal = w.total
         let (l, h) = readLive(path: statusPath)
         model.live = l; model.health = h
+        model.runningTest = runningReader.read()
+        if let state = taskReader.readChanges() { model.testTasks = state }
         // 网络：健康度至少要 3 个探测样本；端口统计第一次会自己隔 1s 采两次建立基线。与 tick() 保持一致。
         recordRates(netSampler.cycle(probes: true, ports: true))
         for _ in 0..<2 { Thread.sleep(forTimeInterval: 0.7); recordRates(netSampler.cycle(probes: true, ports: false)) }
@@ -1474,6 +1771,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                        ProcInfo(id: 3, cores: 0.6, label: "Browser", category: .browser), ProcInfo(id: 4, cores: 0.4, label: "Editor", category: .ide)]
         // 固定一组“健康机器”的数值，截图每次一致，也不会因为截图时机器正忙而难看
         let now = Date()
+        model.runningTest = RunningTest(id: "demo-running", pid: 1, submitted: now.timeIntervalSince1970 - 50, progress: TestProgress(completed: 32, total: 50, percent: 64))
+        model.whoTotal = 1
+        model.who = [WhoGroup(who: "Codex", cpu: 72, items: [WhoItem(pid: 2, label: "pytest", cwd: "demo", elapsed: "00:40", cpu: 72)])]
+        model.testTasks = .ready([
+            TestTask(id: "demo-running", title: "pytest", command: [], cwd: "", pid: 1, state: "running", submitted: now.timeIntervalSince1970 - 50, started: now.timeIntervalSince1970 - 40, ended: nil, exitCode: nil, failures: [], counts: nil, expected: 65, source: .codex),
+            TestTask(id: "demo-running-script", title: "verify_example.py", command: [], cwd: "", pid: 3, state: "running", submitted: now.timeIntervalSince1970 - 32, started: now.timeIntervalSince1970 - 30, failures: [], expected: 70, source: .codex, testlock: TestlockDisplay()),
+            TestTask(id: "demo-queued", title: "integration tests", command: [], cwd: "", pid: 1, state: "queued", submitted: now.timeIntervalSince1970 - 12, failures: [], expected: 90, testlock: TestlockDisplay(reason: "mem"))
+        ], [
+            TestTask(id: "demo-script", title: "verify_example.py", command: [], cwd: "", pid: 0, state: "ok", submitted: now.timeIntervalSince1970 - 18, started: now.timeIntervalSince1970 - 18, ended: now.timeIntervalSince1970 - 10, exitCode: 0, failures: [], source: .codex, testlock: TestlockDisplay()),
+            TestTask(id: "demo-failed", title: "smoke tests", command: [], cwd: "", pid: 1, state: "failed", submitted: now.timeIntervalSince1970 - 60, started: now.timeIntervalSince1970 - 40, ended: now.timeIntervalSince1970 - 22, exitCode: 1, failures: ["tests/test_example.py::test_sample"], counts: "1 failed, 9 passed", expected: nil),
+            TestTask(id: "demo-unit", title: "unittest", command: [], cwd: "", pid: 0, state: "ok", submitted: now.timeIntervalSince1970 - 85, started: now.timeIntervalSince1970 - 85, ended: now.timeIntervalSince1970 - 80, exitCode: 0, failures: [], counts: "12 tests", source: .codex),
+            TestTask(id: "demo-swift", title: "swift test", command: [], cwd: "", pid: 0, state: "ok", submitted: now.timeIntervalSince1970 - 129, started: now.timeIntervalSince1970 - 129, ended: now.timeIntervalSince1970 - 120, exitCode: 0, failures: [], counts: "8 passed")
+        ])
         model.cpuTemp = (0..<30).map { i in
             let peak = 65.0 + 8 * sin(Double(i) / 4)
             return TempSample(t: now.addingTimeInterval(Double(i - 29) * 3), max: peak, avg: peak - 7)
@@ -1530,6 +1840,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     @MainActor func snapshot(to dir: String, demo: Bool = false) {
         if !demo { warmUp() }
         let model = demo ? demoModel() : self.model
+        model.panelNow = Date()
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let r = ImageRenderer(content: PopoverView(m: model).background(Color(nsColor: .windowBackgroundColor)))
         r.scale = 2
@@ -1543,6 +1854,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let dark = ImageRenderer(content: PopoverView(m: model).environment(\.colorScheme, .dark).background(Color(red: 0.16, green: 0.16, blue: 0.17)))
         dark.scale = 2
         if let img = dark.nsImage { png(img, "popover-dark.png") }
+        if demo {
+            model.recentResultsExpanded = true
+            let expanded = ImageRenderer(content: PopoverView(m: model).testSection
+                .frame(width: PopoverView.colWidth).padding(14).background(Color(nsColor: .windowBackgroundColor)))
+            expanded.scale = 2
+            if let img = expanded.nsImage { png(img, "recent-results.png") }
+            model.recentResultsExpanded = false
+        }
         model.editingLayout = true                                  // 自定义布局页
         let ed = ImageRenderer(content: PopoverView(m: model).background(Color(nsColor: .windowBackgroundColor)))
         ed.scale = 2
@@ -1565,6 +1884,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 @main
 struct RegressBarApp {
     static func main() {
+        if let code = testCommandLine(Array(CommandLine.arguments.dropFirst())) { exit(code) }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

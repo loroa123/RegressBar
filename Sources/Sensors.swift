@@ -9,6 +9,11 @@ import IOKit.ps
 
 struct TempReading { let name: String; let celsius: Double }
 
+/// 只查询聚合和界面实际使用的传感器，避免对其他 HID 服务逐个发起请求。
+func usesTemperatureSensor(_ name: String) -> Bool {
+    name.contains("tdie") || name.hasPrefix("NAND") || name.hasPrefix("gas gauge")
+}
+
 struct SensorStatus {
     var cpuMax: Double? = nil
     var cpuAvg: Double? = nil
@@ -123,6 +128,7 @@ final class HIDTempReader {
         if services.isEmpty { loadServices() }
         var out: [TempReading] = []
         for (i, s) in services.enumerated() {
+            guard usesTemperatureSensor(names[i]) else { continue }
             // kIOHIDEventTypeTemperature = 15；字段 = type << 16
             if let e = ce(s, 15, 0, 0)?.takeRetainedValue() { out.append(TempReading(name: names[i], celsius: gf(e, 15 << 16))) }
         }
@@ -176,6 +182,7 @@ func sensorsSelfTest() -> Bool {
               TempReading(name: "NAND CH0 temp", celsius: 49), TempReading(name: "gas gauge battery", celsius: 36),
               TempReading(name: "PMU tdie9", celsius: -300)]
     let a = aggregateTemps(rs)
+    check("温度：只查询 CPU / SSD / 电池传感器", rs.filter { usesTemperatureSensor($0.name) }.map(\.name) == ["PMU tdie1", "PMU tdie2", "NAND CH0 temp", "gas gauge battery", "PMU tdie9"])
     check("温度：CPU 取 tdie 最大值并排除无效值", a.cpuMax == 70)
     check("温度：CPU 平均", a.cpuAvg == 65)
     check("温度：SSD / 电池", a.ssd == 49 && a.battery == 36)
